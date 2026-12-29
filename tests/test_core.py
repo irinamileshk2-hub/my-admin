@@ -1,0 +1,136 @@
+import json
+import os
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import Mock
+from zoneinfo import ZoneInfo
+
+from fastapi.testclient import TestClient
+from app.store import Store, utcnow, stamp
+from app.agent import Agent, Decision
+from app.vk import receive, drain_inbox, drain_outbox, reminders
+from app.main import create_app
+
+class Core(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.db=Store(Path(self.temp.name)/"db.sqlite")
+        self.hours={str(i):["09:00","20:00"] for i in range(7)}
+        self.tid=self.db.create(111,"Первый",owner_id=999,hours=self.hours)
+        self.second=self.db.create(222,"Второй",hours=self.hours)
+        self.db.service(self.tid,"Маникюр",1800,90)
+        self.db.service(self.second,"Ресницы",2500,60)
+        self.sid=self.db.services(self.tid)[0]["id"]
+        self.sid2=self.db.services(self.second)[0]["id"]
+        self.day=(utcnow().astimezone(ZoneInfo("Asia/Krasnoyarsk")).date()+timedelta(days=2)).isoformat()
+        self.start=self.day+"T10:00+07:00"
+    def tearDown(self):self.temp.cleanup()
+    def plan(self,tid,peer,service_id,start=None):
+        s=next(s for s in self.db.services(tid) if s["id"]==service_id)
+        with self.db.tx(True) as c:return self.db.propose(c,tid,peer,{"kind":"book","service_id":service_id,"start":start or self.start,"price":s["price"],"minutes":s["minutes"]})
+    def confirm(self,tid,peer,nonce):
+        with self.db.tx(True) as c:return self.db.confirm(c,tid,peer,nonce)
+    def book(self,tid=None,peer=1,sid=None):
+        tid=tid or self.tid;sid=sid or self.sid
+        return self.confirm(tid,peer,self.plan(tid,peer,sid))
+    def active(self,tid=None):
+        return self.db.rows("SELECT * FROM appointments WHERE active=1 AND tenant_id=?",(tid or self.tid,))
+    def test_race_20(self):
+        plans=[self.plan(self.tid,i+1,self.sid) for i in range(20)]
+        with ThreadPoolExecutor(max_workers=20) as ex:
+            results=list(ex.map(lambda i:self.confirm(self.tid,i+1,plans[i]),range(20)))
+        self.assertEqual(sum(ok for _,ok in results),1)
+        self.assertEqual(len(self.active()),1)
+    def test_tenant_isolation(self):
+        self.assertTrue(self.book()[1])
+        self.assertTrue(self.book(self.second,1,self.sid2)[1])
+        self.assertEqual(self.active(self.second)[0]["service_name"],"Ресницы")
+        with self.assertRaises(ValueError):self.db.available(self.tid,self.sid2,self.day)
+    def test_overlap_and_adjacent(self):
+        self.assertTrue(self.book()[1])
+        self.assertFalse(self.confirm(self.tid,2,self.plan(self.tid,2,self.sid,self.day+"T11:00+07:00"))[1])
+        self.assertTrue(self.confirm(self.tid,3,self.plan(self.tid,3,self.sid,self.day+"T11:30+07:00"))[1])
+    def test_no_commit_without_confirmation(self):
+        self.plan(self.tid,1,self.sid);self.assertEqual(self.active(),[])
+    def test_confirmation_bound_to_peer(self):
+        nonce=self.plan(self.tid,1,self.sid)
+        self.assertFalse(self.confirm(self.tid,2,nonce)[1])
+        self.assertTrue(self.confirm(self.tid,1,nonce)[1])
+        self.assertFalse(self.confirm(self.tid,1,nonce)[1])
+    def test_expired(self):
+        nonce=self.plan(self.tid,1,self.sid)
+        with self.db.tx(True) as c:c.execute("UPDATE pending SET expires='2000-01-01' WHERE peer=1")
+        self.assertFalse(self.confirm(self.tid,1,nonce)[1])
+    def test_price_change_requires_new_confirmation(self):
+        nonce=self.plan(self.tid,1,self.sid)
+        self.db.service(self.tid,"Маникюр",2000,90)
+        self.assertFalse(self.confirm(self.tid,1,nonce)[1])
+    def test_no_book_outside_hours(self):
+        self.assertFalse(self.confirm(self.tid,1,self.plan(self.tid,1,self.sid,self.day+"T19:30+07:00"))[1])
+    def test_no_past_booking(self):
+        self.assertFalse(self.confirm(self.tid,1,self.plan(self.tid,1,self.sid,"2000-01-01T10:00+07:00"))[1])
+    def test_conflicted_move_preserves_old(self):
+        self.book();old=self.active()[0]
+        self.confirm(self.tid,2,self.plan(self.tid,2,self.sid,self.day+"T12:00+07:00"))
+        with self.db.tx(True) as c:n=self.db.propose(c,self.tid,1,{"kind":"move","booking_id":old["id"],"service_id":self.sid,"start":self.day+"T12:00+07:00","price":1800,"minutes":90})
+        self.assertFalse(self.confirm(self.tid,1,n)[1]);self.assertEqual(len(self.active()),2)
+    def test_cancel_foreign(self):
+        self.book();old=self.active()[0]
+        with self.db.tx(True) as c:n=self.db.propose(c,self.tid,2,{"kind":"cancel","booking_id":old["id"]})
+        self.assertFalse(self.confirm(self.tid,2,n)[1]);self.assertEqual(len(self.active()),1)
+    def test_agent_flow_and_replay(self):
+        model=Mock(side_effect=[Decision(kind="slots",service_id=self.sid,day=self.day),Decision(kind="book",service_id=self.sid,start=self.start)])
+        a=Agent(self.db,model)
+        a.process(self.tid,1,"Есть завтра?","1")
+        a.process(self.tid,1,"В 10","2")
+        self.assertFalse(self.active())
+        p=self.db.rows("SELECT nonce FROM pending")[0]["nonce"]
+        a.process(self.tid,1,"Подтвердить","3",{"confirm":p})
+        a.process(self.tid,1,"Подтвердить","3",{"confirm":p})
+        self.assertEqual(len(self.active()),1)
+        self.assertEqual(model.call_count,2)
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup='reply:1:3'")),1)
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE peer=999")),1)
+    def test_provider_failure(self):
+        a=Agent(self.db,Mock(side_effect=TimeoutError()))
+        a.process(self.tid,1,"Привет","1")
+        self.assertIn("недоступен",self.db.rows("SELECT body FROM outbox WHERE peer=1")[0]["body"])
+        self.assertFalse(self.active())
+    def test_invalid_owner_action_denied(self):
+        a=Agent(self.db,Mock(return_value=Decision(kind="price",service_id=self.sid,price=1)))
+        a.process(self.tid,1,"измени цену","1",from_owner=True)
+        self.assertFalse(self.db.rows("SELECT * FROM pending"))
+        self.assertEqual(self.db.services(self.tid)[0]["price"],1800)
+    def test_owner_block(self):
+        a=Agent(self.db,Mock(return_value=Decision(kind="block",start=self.start,end=self.day+"T14:00+07:00")))
+        a.process(self.tid,999,"Закрой время","1",from_owner=True)
+        p=self.db.rows("SELECT nonce FROM pending")[0]["nonce"]
+        a.process(self.tid,999,"Подтвердить","2",{"confirm":p},True)
+        self.assertTrue(self.db.rows("SELECT * FROM blocks"))
+        self.assertNotIn(self.start,self.db.available(self.tid,self.sid,self.day))
+    def test_inbox_dedup(self):
+        event={"type":"message_new","event_id":"x","object":{"message":{"from_id":1,"peer_id":1,"text":"Привет"}}}
+        t=self.db.tenant(self.tid)
+        receive(self.db,t,[event,event],"22")
+        a=Agent(self.db,Mock(return_value=Decision(kind="answer",answer="Здравствуйте")))
+        drain_inbox(self.db,a,t);drain_inbox(self.db,a,t)
+        self.assertEqual(a.model.call_count,1)
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),1)
+        self.assertEqual(self.db.tenant(self.tid)["cursor"],"22")
+    def test_restart_persistence(self):
+        self.book()
+        renewed=Store(self.db.path)
+        self.assertEqual(len(renewed.rows("SELECT * FROM appointments")),1)
+    def test_web_admin(self):
+        os.environ["ADMIN_PASSWORD"]="test-secret"
+        client=TestClient(create_app(self.db,False))
+        self.assertEqual(client.get("/").status_code,401)
+        self.assertEqual(client.get("/health").status_code,200)
+        self.assertEqual(client.get("/",auth=("admin","test-secret")).status_code,200)
+        self.assertEqual(client.get(f"/studio/{self.tid}",auth=("admin","test-secret")).status_code,200)
+        self.assertEqual(client.post(f"/studio/{self.tid}/service",auth=("admin","test-secret"),data={"name":"X","price":1,"minutes":30,"csrf_token":"bad"}).status_code,403)
+
+if __name__=="__main__":unittest.main()

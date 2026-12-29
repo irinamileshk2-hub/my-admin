@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DB_PATH: /data/my-admin.sqlite
+    ports:
+      - "127.0.0.1:8790:8080"
+    volumes:
+      - my_admin_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8080/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+volumes:
+  my_admin_data:
