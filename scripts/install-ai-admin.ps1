@@ -2,7 +2,9 @@ param(
     [string]$Server = "95.140.152.161",
     [string]$SshUser = "root",
     [switch]$TunnelOnly,
-    [switch]$ConfigureVk
+    [switch]$ConfigureVk,
+    [switch]$ConfigureLlm,
+    [switch]$ConfigureReporter
 )
 $ErrorActionPreference = "Stop"
 $Target = "$SshUser@$Server"
@@ -23,6 +25,7 @@ New-Item -ItemType Directory $Tmp | Out-Null
 $Release = Join-Path $Tmp "release.tar.gz"
 $EnvFile = Join-Path $Tmp "settings.env"
 $VkFile = Join-Path $Tmp "vk.key"
+$PatchFile = Join-Path $Tmp "update.env"
 function Read-Secret([string]$Prompt) {
     $Secure = Read-Host $Prompt -AsSecureString
     $Ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
@@ -62,8 +65,39 @@ try {
         [IO.File]::WriteAllText($VkFile, $VkKey, (New-Object Text.UTF8Encoding($false)))
         Run-Native scp ($SshOptions + @($VkFile, "${Target}:${RemoteTmp}/vk.key"))
     }
+    $Patch = @()
+    if ($ConfigureLlm) {
+        $Provider = Read-Host "Provider: 1 DeepSeek, 2 Yandex AI Studio, 3 OpenAI (Enter = DeepSeek)"
+        if ($Provider -eq "2") {
+            $Folder = Read-Host "Yandex Cloud folder ID"
+            if ($Folder -notmatch '^[a-zA-Z0-9-]+$') { throw "Invalid folder ID" }
+            $Base = "https://ai.api.cloud.yandex.net/v1"
+            $Model = "gpt://$Folder/yandexgpt-5.1"
+            $Project = $Folder
+        } elseif ($Provider -eq "3") {
+            $Base = "https://api.openai.com/v1"
+            $Model = "gpt-4o-mini"
+            $Project = ""
+        } elseif ($Provider -eq "1" -or $Provider -eq "") {
+            $Base = "https://api.deepseek.com"
+            $Model = "deepseek-flash"
+            $Project = ""
+        } else { throw "Unknown provider" }
+        $NewKey = (Read-Secret "API key for selected provider").Trim()
+        if ([string]::IsNullOrWhiteSpace($NewKey)) { throw "API key required" }
+        $Patch += @("LLM_BASE_URL=$Base", "LLM_MODEL=$Model", "LLM_PROJECT=$Project", ("LLM_API_KEY=" + (Env-Value $NewKey)))
+    }
+    if ($ConfigureReporter) {
+        $Reporter = (Read-Secret "GitHub fine-grained token (my-admin / Issues Read and write)").Trim()
+        if ([string]::IsNullOrWhiteSpace($Reporter)) { throw "GitHub reporter token required" }
+        $Patch += ("GITHUB_REPORTER_TOKEN=" + (Env-Value $Reporter))
+    }
+    if ($Patch.Count -gt 0) {
+        [IO.File]::WriteAllText($PatchFile, (($Patch -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+        Run-Native scp ($SshOptions + @($PatchFile, "${Target}:${RemoteTmp}/update.env"))
+    }
     Run-Native scp ($SshOptions + @($Release, "${Target}:${RemoteTmp}/release.tar.gz"))
-    $Remote = "set -eu; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key; else bash scripts/deploy.sh; fi; rm -rf $RemoteTmp"
+    $Remote = "set -eu; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key; else bash scripts/deploy.sh; fi; rm -rf $RemoteTmp"
     Run-Native ssh ($SshOptions + @($Target, $Remote))
     $RemoteTmp = $null
     Write-Host "Login: admin. Password is shown below (do not share):"

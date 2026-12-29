@@ -141,6 +141,21 @@ class Core(unittest.TestCase):
         self.book()
         renewed=Store(self.db.path,self.schema or "public")
         self.assertEqual(len(renewed.rows("SELECT * FROM appointments")),1)
+    def test_model_error_and_public_report_redact(self):
+        import httpx
+        from app.agent import model_error
+        from app.reporter import snapshot
+        secret="secret-key-123"
+        r=httpx.Response(401,json={"error":{"message":"sensitive "+secret,"type":"authentication_error"}},request=httpx.Request("POST","https://api.example.com"))
+        try:r.raise_for_status()
+        except httpx.HTTPStatusError as exc:message=model_error(exc)
+        self.assertIn("HTTP 401",message)
+        self.assertNotIn(secret,message)
+        with self.db.tx(True) as c:c.execute("INSERT INTO metrics(tenant_id,created,model,error,elapsed) VALUES(?,?,?,?,?)",(self.tid,stamp(utcnow()),"deepseek-flash",message,1.2))
+        result=json.dumps(snapshot(self.db))
+        self.assertIn("HTTP 401",result)
+        self.assertNotIn(secret,result)
+        self.assertNotIn("authentication_error",result)
     def test_vk_rotation_does_not_change_other_tenant(self):
         from app.rotate_vk import rotate
         with self.db.tx(True) as c:

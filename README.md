@@ -31,3 +31,5 @@ git clone https://github.com/irinamileshk2-hub/my-admin.git $Repo
 Установщик дополнительно отправляет один синтетический запрос модели и проверяет доступ к Long Poll. `MY_ADMIN_INSTALL_OK` подтверждает установку, `MY_ADMIN_EXTERNAL_PROBES_OK` — предварительную доступность API; реальную запись проверяем отдельно.
 
 Скрипт установки выполняет тесты в изолированных схемах PostgreSQL перед миграцией. Локальные проверки (SQLite): `python -m unittest discover -s tests -v`. VPS: `cd /opt/my-admin && docker compose logs --tail=100 app`.
+
+Диагностика: последние результаты AI видны в карточке студии; `-ConfigureLlm` меняет провайдера/ключ, `-ConfigureReporter` включает обновление [issue #1](https://github.com/irinamileshk2-hub/my-admin/issues/1) обезличенными кодами ошибок и счётчиками. Нужен fine-grained GitHub token с доступом только к my-admin и Issues: Read and write. Отчёт не включает тексты диалогов, параметры API, токены, идентификаторы клиентов.

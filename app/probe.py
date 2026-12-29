@@ -1,7 +1,7 @@
 """Live smoke check with synthetic data; never prints keys or real messages."""
 import os
 import httpx
-from .agent import Model
+from .agent import Model, model_error
 from .store import Store
 from .vk import api, vk_hint
 
@@ -16,7 +16,7 @@ def main():
                                 "message":"Сколько стоит маникюр?","history":[],"verified_owner":False})
         print("LLM_PROBE_OK",reply.kind,reply.answer[:200])
     except Exception as exc:
-        print("LLM_PROBE_FAILED",type(exc).__name__,getattr(getattr(exc,"response",None),"status_code",""))
+        print("LLM_PROBE_FAILED",model_error(exc))
         ok=False
     if t["token"]:
         try:

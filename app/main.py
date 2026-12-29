@@ -13,6 +13,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from .store import Store, validate_hours, utcnow, stamp, parse_dt, local_label
 from .agent import Agent
 from .vk import Workers, diagnose
+from .reporter import run as run_reporter
 
 def e(s):return html.escape(str(s),quote=True)
 def page(title,body):
@@ -25,7 +26,9 @@ def create_app(db=None, start_workers=True):
     workers=Workers(db,Agent(db))
     @asynccontextmanager
     async def lifespan(app):
-        if start_workers:threading.Thread(target=workers.supervise,daemon=True).start()
+        if start_workers:
+            threading.Thread(target=workers.supervise,daemon=True).start()
+            threading.Thread(target=run_reporter,args=(db,workers),daemon=True).start()
         yield
         workers.stop.set()
     app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
@@ -68,8 +71,11 @@ def create_app(db=None, start_workers=True):
         hours_html="".join(f'<label>{day}<div class="row"><input type="time" name="start{i}" value="{e(hours.get(str(i),["",""])[0])}"><input type="time" name="end{i}" value="{e(hours.get(str(i),["",""])[1])}"></div></label>' for i,day in enumerate(days))
         stats=db.rows("SELECT count(*) calls,coalesce(sum(input),0) inp,coalesce(sum(output),0) output_tokens,coalesce(sum(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END),0) errors FROM metrics WHERE tenant_id=?",(tid,))[0]
         queue=db.rows("SELECT count(*) n FROM outbox WHERE tenant_id=? AND sent=0",(tid,))[0]["n"]
+        recent=db.rows("SELECT created,model,error,elapsed,input,output FROM metrics WHERE tenant_id=? ORDER BY id DESC LIMIT 10",(tid,))
+        diagnostics="".join(f'<tr><td>{e(r["created"])}</td><td>{e(r["model"])}</td><td>{e(r["error"] or "Успех")}</td><td>{r["elapsed"]:.1f} с</td><td>{r["input"] or 0}/{r["output"] or 0}</td></tr>' for r in recent)
         body=f'''<p><a href="/">← Все клиенты</a></p><h1>{e(t["name"])}</h1>
         <section><b>{e(workers.status.get(tid,"Ожидание подключения" if t["token"] else "Введите ключ VK"))}</b> · VK {t["group_id"]}<p><a href="https://vk.ru/club{t["group_id"]}">Открыть группу</a> · <a href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту</a></p><form method="post" action="/studio/{tid}/vk-check">{hidden()}<button>Проверить подключение VK</button><label><input style="width:auto" type="checkbox" name="configure" value="1"> Также включить Long Poll и события сообщений автоматически</label></form><p>Вызовов AI: {stats["calls"]} · ошибок: {stats["errors"]} · токены: {stats["inp"]} / {stats["output_tokens"]} · ожидают отправки: {queue}</p></section>
+        <section><h2>Последние вызовы AI</h2><div class="scroll"><table><tr><th>Время UTC</th><th>Модель</th><th>Результат</th><th>Время</th><th>Токены</th></tr>{diagnostics}</table></div></section>
         <section><h2>Записи</h2><div class="scroll"><table><tr><th>Время</th><th>Услуга</th><th>Цена</th><th>Клиент</th></tr>{b_rows}</table></div>{'' if bookings else '<p>Записей пока нет.</p>'}</section>
         <div class="grid"><section><h2>Услуги</h2><table>{srows}</table><form method="post" action="/studio/{tid}/service">{hidden()}<label>Название (совпадение обновит цену и длительность)<input name="name" required></label><label>Цена, ₽<input name="price" type="number" min="0" required></label><label>Длительность, мин.<input name="minutes" type="number" min="15" max="720" value="90"></label><button>Сохранить услугу</button></form></section>
         <section><h2>Расписание</h2><form method="post" action="/studio/{tid}/hours">{hidden()}<small>Пустые интервалы — выходные</small>{hours_html}<button>Сохранить</button></form></section></div>
