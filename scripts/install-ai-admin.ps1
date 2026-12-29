@@ -6,7 +6,9 @@ param(
     [switch]$ConfigureLlm,
     [switch]$ConfigureReporter,
     [switch]$LiveTest,
-    [string]$PublicUrl = ""
+    [string]$PublicUrl = "",
+    [switch]$Publish,
+    [switch]$PublishOnly
 )
 $ErrorActionPreference = "Stop"
 $Target = "$SshUser@$Server"
@@ -15,6 +17,29 @@ function Run-Native {
     param([string]$Program, [string[]]$Arguments)
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Program failed: $LASTEXITCODE" }
+}
+if (($Publish -or $PublishOnly) -and $Server -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw "Publish requires VPS IPv4 address" }
+if (($Publish -or $PublishOnly) -and $PublicUrl -notmatch '^https://[a-zA-Z0-9.-]+\.[a-zA-Z0-9-]+/?$') {
+    throw "Specify -PublicUrl https://your-domain"
+}
+function Publish-Master {
+    $PublicDomain = ([uri]$PublicUrl).Host
+    Run-Native ssh ($SshOptions + @($Target, "cd /opt/my-admin && bash scripts/publish-public.sh $PublicDomain $Server"))
+    try {
+        $Health = Invoke-RestMethod -Uri "$($PublicUrl.TrimEnd('/'))/health" -TimeoutSec 10
+        if ($Health.service -ne "my-admin-public" -or $Health.db -ne $true) { throw "Wrong public service" }
+        $Blocked = $false
+        try { Invoke-WebRequest -Uri "$($PublicUrl.TrimEnd('/'))/master-admin/invites" -UseBasicParsing -TimeoutSec 10 | Out-Null }
+        catch { if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { $Blocked = $true } }
+        if (-not $Blocked) { throw "Operator route is not blocked" }
+        Write-Host "MY_ADMIN_PUBLIC_EXTERNAL_OK $PublicUrl"
+    } catch {
+        Write-Host "MY_ADMIN_PUBLIC_EXTERNAL_PENDING - DNS, HTTPS or proxy not ready yet."
+    }
+}
+if ($PublishOnly) {
+    Publish-Master
+    return
 }
 if ($TunnelOnly) {
     Write-Host "Open http://127.0.0.1:8790 (login admin). Master website: http://127.0.0.1:8791 (HTTPS proxy needed for actual invites). Keep this window open."
@@ -110,6 +135,7 @@ try {
     $Remote = "set -eu; export MY_ADMIN_LIVE_TEST=$LiveFlag MY_ADMIN_RELEASE_SHA=$ReleaseSha; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; exec 8>/opt/my-admin-deploy.lock; flock -n 8 || { echo MY_ADMIN_DEPLOY_ALREADY_RUNNING; exit 1; }; if [ -s .env ]; then install -m 600 .env $RemoteTmp/previous.env; export MY_ADMIN_PREVIOUS_ENV=$RemoteTmp/previous.env; fi; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; python3 scripts/reuse_reporter.py /opt/my-admin/.env /opt/ai-team-verify.token || echo GITHUB_REPORTER_CHECK_FAILED; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key || { if [ -s $RemoteTmp/previous.env ]; then install -m 600 $RemoteTmp/previous.env .env; fi; exit 1; }; else bash scripts/deploy.sh || { if [ -s $RemoteTmp/previous.env ]; then install -m 600 $RemoteTmp/previous.env .env; fi; exit 1; }; fi; rm -rf $RemoteTmp"
     Run-Native ssh ($SshOptions + @($Target, $Remote))
     $RemoteTmp = $null
+    if ($Publish) { Publish-Master }
     Write-Host "Login: admin. Password is shown below (do not share):"
     Run-Native ssh ($SshOptions + @($Target, "grep '^ADMIN_PASSWORD=' /opt/my-admin/.env"))
     Write-Host "To open console: & '$PSCommandPath' -TunnelOnly"

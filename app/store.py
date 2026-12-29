@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS tenants (
  id INTEGER PRIMARY KEY, group_id INTEGER UNIQUE NOT NULL, name TEXT NOT NULL,
  token TEXT NOT NULL DEFAULT '', owner_id INTEGER NOT NULL DEFAULT 0,
  timezone TEXT NOT NULL, hours TEXT NOT NULL, faq TEXT NOT NULL DEFAULT '',
- enabled INTEGER NOT NULL DEFAULT 1, cursor TEXT, poll_gap_at TEXT, last_poll_at TEXT
+ enabled INTEGER NOT NULL DEFAULT 1, cursor TEXT, poll_gap_at TEXT, last_poll_at TEXT,
+ morning_enabled INTEGER NOT NULL DEFAULT 1, morning_hour INTEGER NOT NULL DEFAULT 8,
+ reminders_enabled INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS onboarding (
  id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('pilot','test')),
@@ -24,7 +26,7 @@ CREATE TABLE IF NOT EXISTS master_accounts (
  login TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
  vk_group TEXT NOT NULL DEFAULT '', vk_profile TEXT NOT NULL DEFAULT '',
  created TEXT NOT NULL, training_step INTEGER NOT NULL DEFAULT 0,
- notification_checked INTEGER NOT NULL DEFAULT 0
+ notification_checked INTEGER NOT NULL DEFAULT 0, trial_started TEXT
 );
 CREATE TABLE IF NOT EXISTS master_invites (
  id INTEGER PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('pilot','test')),
@@ -35,6 +37,16 @@ CREATE TABLE IF NOT EXISTS master_invites (
 CREATE TABLE IF NOT EXISTS master_sessions (
  token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES master_accounts(id),
  csrf TEXT NOT NULL, expires TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pilot_leads (
+ id INTEGER PRIMARY KEY, name TEXT NOT NULL, specialty TEXT NOT NULL, vk_profile TEXT NOT NULL,
+ vk_group TEXT NOT NULL DEFAULT '', contact_key TEXT NOT NULL, created TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','contacted','closed'))
+);
+CREATE TABLE IF NOT EXISTS pilot_feedback (
+ id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES master_accounts(id),
+ kind TEXT NOT NULL CHECK(kind IN ('problem','idea','review')), body TEXT NOT NULL,
+ created TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS services (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
@@ -60,7 +72,7 @@ CREATE TABLE IF NOT EXISTS pending (
 );
 CREATE TABLE IF NOT EXISTS history (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, peer INTEGER NOT NULL,
- role TEXT NOT NULL, content TEXT NOT NULL
+ role TEXT NOT NULL, content TEXT NOT NULL, created TEXT
 );
 CREATE TABLE IF NOT EXISTS handoff (
  tenant_id INTEGER NOT NULL, peer INTEGER NOT NULL, PRIMARY KEY(tenant_id,peer)
@@ -98,8 +110,10 @@ CREATE TABLE IF NOT EXISTS metrics (
 
 # Additive migrations keep the previous release compatible with existing data.
 ADDITIONS={
+    "master_accounts":{"trial_started":"TEXT"},
+    "history":{"created":"TEXT"},
     "appointments":{"created":"TEXT","client_name":"TEXT NOT NULL DEFAULT ''"},
-    "tenants":{"poll_gap_at":"TEXT","last_poll_at":"TEXT"},
+    "tenants":{"poll_gap_at":"TEXT","last_poll_at":"TEXT","morning_enabled":"INTEGER NOT NULL DEFAULT 1","morning_hour":"INTEGER NOT NULL DEFAULT 8","reminders_enabled":"INTEGER NOT NULL DEFAULT 1"},
     "inbox":{"attempts":"INTEGER NOT NULL DEFAULT 0","retry_at":"TEXT NOT NULL DEFAULT ''","last_error":"TEXT","received":"TEXT"},
     "outbox":{"last_error":"TEXT","queued":"TEXT"},
 }
@@ -109,6 +123,8 @@ QUEUE_INDEXES=(
     "CREATE INDEX IF NOT EXISTS outbox_peer ON outbox(tenant_id,peer,sent,id)",
     "CREATE INDEX IF NOT EXISTS history_peer ON history(tenant_id,peer,id)",
     "CREATE INDEX IF NOT EXISTS metrics_tenant ON metrics(tenant_id,id)",
+    "CREATE INDEX IF NOT EXISTS history_period ON history(tenant_id,created,role)",
+    "CREATE INDEX IF NOT EXISTS pilot_feedback_account ON pilot_feedback(account_id,id)",
     "CREATE INDEX IF NOT EXISTS master_session_account ON master_sessions(account_id)",
 )
 
@@ -337,7 +353,7 @@ class Store:
                                      secrets.randbelow(2**31-1)+1,dedup,stamp(utcnow())))
 
     def record(self,c,tid,peer,role,content):
-        c.execute("INSERT INTO history(tenant_id,peer,role,content) VALUES(?,?,?,?)",(tid,peer,role,content))
+        c.execute("INSERT INTO history(tenant_id,peer,role,content,created) VALUES(?,?,?,?,?)",(tid,peer,role,content,stamp(utcnow())))
 
 def minute_of_day(value):
     if value=="24:00":return 1440

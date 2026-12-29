@@ -133,11 +133,11 @@ def drain_outbox(db,client,t):
         if not db.rows("SELECT 1 FROM outbox WHERE id=? AND sent=0",(row["id"],)):continue
         if row["dedup"] and row["dedup"].startswith("remind:"):
             booking_id=int(row["dedup"].rsplit(":",1)[-1])
-            if not db.rows("SELECT 1 FROM appointments WHERE tenant_id=? AND id=? AND active=1 AND start>?",(t["id"],booking_id,stamp(utcnow()))):
+            if not current["reminders_enabled"] or not db.rows("SELECT 1 FROM appointments WHERE tenant_id=? AND id=? AND active=1 AND start>?",(t["id"],booking_id,stamp(utcnow()))):
                 skip_delivery(db,row);continue
         if row["dedup"] and row["dedup"].startswith("morning:"):
             from zoneinfo import ZoneInfo
-            if row["dedup"].rsplit(":",1)[-1]!=utcnow().astimezone(ZoneInfo(current["timezone"])).date().isoformat():
+            if not current["morning_enabled"] or row["peer"]!=current["owner_id"] or row["dedup"].rsplit(":",1)[-1]!=utcnow().astimezone(ZoneInfo(current["timezone"])).date().isoformat():
                 skip_delivery(db,row);continue
         params={"peer_id":row["peer"],"message":row["body"],"random_id":row["random_id"]}
         if row["keyboard"]:params["keyboard"]=row["keyboard"]
@@ -162,11 +162,11 @@ def reminders(db,t,now=None):
             # One reminder: 24h in advance for early bookings, otherwise 2h.
             # Late bookings need no immediate duplicate of the confirmation.
             lead=timedelta(hours=24) if created is None or created<=start-timedelta(hours=24) else timedelta(hours=2)
-            if (created is None or created<=start-lead) and now+timedelta(minutes=10)<start<=now+lead:
+            if t["reminders_enabled"] and (created is None or created<=start-lead) and now+timedelta(minutes=10)<start<=now+lead:
                 label="💬 КЛИЕНТ · " if t["group_id"]==int(os.getenv("DEMO_GROUP_ID","244643963")) and r["peer"]==t["owner_id"] else ""
                 db.enqueue(c,t["id"],r["peer"],label+f'Напоминаем о записи: {r["service_name"]}, {local_label(t,start)}.',
                            dedup=f'remind:{t["id"]}:{r["id"]}')
-        if local.hour>=8 and t["owner_id"]:
+        if t["morning_enabled"] and local.hour>=t["morning_hour"] and t["owner_id"]:
             today=[r for r in rows if parse_dt(r["start"]).astimezone(local.tzinfo).date()==local.date()]
             summary="\n".join(f'{local_label(t,parse_dt(r["start"]))} — {r["service_name"]}{(" · "+r["client_name"]) if r["client_name"] else ""}' for r in today)
             db.enqueue(c,t["id"],t["owner_id"],"🔔 МАСТЕРУ · Расписание на сегодня:\n"+(summary or "Предстоящих записей нет."),

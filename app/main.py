@@ -18,7 +18,7 @@ from .reporter import run as run_reporter
 
 from .ui import e, page, calendar, services_panel, hours_panel
 from . import onboarding as ob
-from . import manual, access, master
+from . import manual, access, master, pilot
 
 def create_app(db=None, start_workers=True, public_only=False):
     db=db or Store.runtime()
@@ -59,8 +59,10 @@ def create_app(db=None, start_workers=True, public_only=False):
     async def response_headers(request,call_next):
         # A separately exposed app never accepts operator credentials, even if supplied.
         path=request.url.path
-        if public_only and not (path in ("/","/health","/master") or path.startswith(("/join/","/master/","/studio/"))):
+        if public_only and not (path in ("/","/health","/master","/request","/request/thanks") or path.startswith(("/join/","/master/","/studio/"))):
             response=Response(status_code=404)
+        elif public_only and request.headers.get("content-length","").isdigit() and int(request.headers["content-length"])>160_000:
+            response=Response("Слишком большой запрос",status_code=413)
         else:
             response=await call_next(request)
         response.headers["Cache-Control"]="no-store"
@@ -70,10 +72,10 @@ def create_app(db=None, start_workers=True, public_only=False):
         return response
     def redirect(tid):return RedirectResponse(f"/studio/{tid}",303)
     @app.get("/health")
-    def health():return {"status":"ok","db":bool(db.rows("SELECT 1"))}
+    def health():return {"status":"ok","db":bool(db.rows("SELECT 1")),"service":"my-admin-public" if public_only else "my-admin-operator"}
     @app.get("/",response_class=HTMLResponse)
     def home(request:Request,c:HTTPBasicCredentials|None=Depends(auth)):
-        if public_only:return RedirectResponse("/master",303)
+        if public_only:return pilot.landing(request)
         admin(c)
         rows=db.rows("SELECT id,group_id,name,enabled FROM tenants ORDER BY id")
         items="".join(f'<section><a href="/studio/{r["id"]}"><b>{e(r["name"])}</b></a><p>VK {r["group_id"]} · <span class="pill">{e(workers.connection_status(r["id"]) if r["enabled"] else "Отключён")}</span></p></section>' for r in rows)
@@ -84,7 +86,7 @@ def create_app(db=None, start_workers=True, public_only=False):
             status="Подключена" if d["tenant_id"] else "Ожидает подключения"
             drafts+=f'<section class="between"><div><b>{e(p.name)}</b><p class="muted">{label} · {status} · {len(p.services)} услуг</p></div><a class="btn secondary" href="/onboarding/{d["id"]}">Открыть анкету</a></section>'
         if drafts:drafts="<h2 style='margin-bottom:12px'>Анкеты</h2>"+drafts
-        return page("Клиенты",f'<h1>Клиенты ({len(rows)})</h1><section><h2>Подключить мастера</h2><p>Заполните одну анкету — услуги, цены и рабочие часы перенесутся в кабинет автоматически.</p><div class="row"><a class="btn" href="/master-admin/invites">Пригласить мастера по ссылке</a><a class="btn secondary" href="/onboarding/new">Новая анкета</a><a class="btn secondary" href="/onboarding/new?kind=test">Тестовая анкета</a><a class="btn secondary" href="/onboarding/form">Скачать анкету мастера (HTML)</a></div><form method="post" action="/onboarding/import" enctype="multipart/form-data" style="margin-top:14px">{hidden()}<label>Импорт заполненной анкеты (JSON)<input required type="file" accept=".json,application/json" name="file"></label><button class="secondary">Импортировать</button></form></section>{drafts}{items}<section><details><summary><b>Добавить нового клиента</b></summary><p>Только для нового сообщества. Уже добавленную студию откройте выше.</p><form method="post" action="/studio">{hidden()}<label>Название<input required name="name"></label><label>Числовой ID сообщества VK<input required type="number" min="1" name="group_id"></label><label>Ключ сообщества<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца (0 — пока без уведомлений)<input type="number" min="0" name="owner_id" value="0"></label><label>Часовой пояс<input name="tz" value="Asia/Krasnoyarsk"></label><button>Создать студию</button></form></details></section>')
+        return page("Клиенты",f'<h1>Клиенты ({len(rows)})</h1><section><h2>Подключить мастера</h2><p>Заполните одну анкету — услуги, цены и рабочие часы перенесутся в кабинет автоматически.</p><div class="row"><a class="btn" href="/master-admin/invites">Пригласить мастера по ссылке</a><a class="btn secondary" href="/onboarding/new">Новая анкета</a><a class="btn secondary" href="/onboarding/new?kind=test">Тестовая анкета</a><a class="btn secondary" href="/onboarding/form">Скачать анкету мастера (HTML)</a></div><form method="post" action="/onboarding/import" enctype="multipart/form-data" style="margin-top:14px">{hidden()}<label>Импорт заполненной анкеты (JSON)<input required type="file" accept=".json,application/json" name="file"></label><button class="secondary">Импортировать</button></form></section>{pilot.operator_summary(db,hidden())}{drafts}{items}<section><details><summary><b>Добавить нового клиента</b></summary><p>Только для нового сообщества. Уже добавленную студию откройте выше.</p><form method="post" action="/studio">{hidden()}<label>Название<input required name="name"></label><label>Числовой ID сообщества VK<input required type="number" min="1" name="group_id"></label><label>Ключ сообщества<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца (0 — пока без уведомлений)<input type="number" min="0" name="owner_id" value="0"></label><label>Часовой пояс<input name="tz" value="Asia/Krasnoyarsk"></label><button>Создать студию</button></form></details></section>')
     def form_error(exc):
         if hasattr(exc,"errors"):
             message="; ".join(".".join(str(x) for x in r["loc"])+": "+r["msg"] for r in exc.errors())
@@ -204,13 +206,19 @@ def create_app(db=None, start_workers=True, public_only=False):
         <form method="post" action="/studio/{tid}/vk-settings">{hidden(_)}<label>Ключ VK (пустое поле сохранит прежний)<input name="token" type="password" autocomplete="off" placeholder="{'Ключ сохранён' if t['token'] else 'Введите ключ сообщества'}"></label><label>VK ID владельца<input name="owner_id" type="number" min="0" value="{t["owner_id"]}"></label><label class="checkline"><input type="checkbox" name="enabled" value="1" {"checked" if t["enabled"] else ""}>Бот включён</label><div class="formfoot"><button>Сохранить подключение</button></div></form>
         <form method="post" action="/studio/{tid}/vk-check">{hidden(_)}<label class="checkline"><input type="checkbox" name="configure" value="1">Настроить Long Poll автоматически</label><div class="formfoot"><button class="secondary">Проверить подключение VK</button></div></form></section>"""
         diag_panel="" if _.master else f"""<section><details><summary>Техническая диагностика</summary><p class="muted">Вызовов AI: {stats["calls"]} · ошибок: {stats["errors"]} · токены: {stats["inp"]} / {stats["output_tokens"]} · ожидают обработки: {incoming} · ожидают отправки: {queue}</p><div class="scroll"><table><tr><th>Время UTC</th><th>Модель</th><th>Результат</th><th>Время</th><th>Токены</th></tr>{diagnostics}</table></div></details></section>"""
+        hours_options="".join(f'<option value="{i}" {"selected" if i==t["morning_hour"] else ""}>{i:02}:00</option>' for i in range(24))
+        notifications=f'''<section id="notifications"><h2>Уведомления</h2><form method="post" action="/studio/{tid}/notifications">{hidden(_)}
+            <label class="checkline" style="white-space:normal"><input type="checkbox" name="morning_enabled" value="1" {"checked" if t["morning_enabled"] else ""}>Присылать мастеру расписание на день</label>
+            <label>Время отправки ({e(t["timezone"])})<select name="morning_hour">{hours_options}</select></label>
+            <label class="checkline" style="white-space:normal"><input type="checkbox" name="reminders_enabled" value="1" {"checked" if t["reminders_enabled"] else ""}>Напоминать клиентам о предстоящей записи</label>
+            <p class="muted">Напоминание за сутки или за два часа для поздней записи. Уведомления об изменении записи работают независимо.</p><button>Сохранить настройки</button></form></section>'''
         body=f"""<div class="topline"><div><h1>{e(t["name"])}</h1><small>VK {t["group_id"]} · {e(t["timezone"])}</small></div><div class="row"><span class="pill {'off' if status!='Подключён' else ''}">{e(status)}</span><a class="btn secondary" href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту ↗</a></div></div>
-        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="#knowledge">База знаний</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
+        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="#knowledge">База знаний</a><a href="#notifications">Уведомления</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
         {calendar(db,t,week)}
         <div class="colflow">{services_panel(db,t,hidden(_))}{hours_panel(t,hidden(_))}</div>
         <div class="colflow"><section id="knowledge"><div class="sectionhead"><h2>База знаний</h2></div><p class="muted">Адрес, как добраться, условия записи и отмены, способы оплаты, частые вопросы. Бот использует этот текст в ответах клиентам.</p>
         <form method="post" action="/studio/{tid}/faq">{hidden(_)}<label>Информация о студии<textarea name="faq" placeholder="Например: работаем по предварительной записи. Адрес...">{e(t["faq"])}</textarea></label><div class="formfoot"><small>Цены берутся из каталога услуг.</small><button>Сохранить знания</button></div></form></section>
-        {vk_panel}</div>
+        {vk_panel}{notifications}</div>
         <section id="inbox"><div class="sectionhead"><h2>Диалоги, требующие внимания</h2><a class="btn secondary" href="/studio/{tid}/dialogs">История и поиск</a></div>{incidents}{hrows or '<p class="muted">Нет необработанных вопросов.</p>'}</section>
         {diag_panel}"""
         return page(t["name"],body,master=_.master)
@@ -320,6 +328,16 @@ def create_app(db=None, start_workers=True, public_only=False):
         with db.tx(True) as c:
             if not c.execute("UPDATE tenants SET faq=? WHERE id=?",(faq,tid)).rowcount:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#knowledge",303)
+    @app.post("/studio/{tid}/notifications")
+    def notification_settings(tid:int,morning_hour:int=Form(8),morning_enabled:int=Form(0),reminders_enabled:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
+        if not 0<=morning_hour<=23 or morning_enabled not in (0,1) or reminders_enabled not in (0,1):raise HTTPException(400,"Проверьте настройки уведомлений")
+        with db.tx(True) as c:
+            if not c.execute("UPDATE tenants SET morning_hour=?,morning_enabled=?,reminders_enabled=? WHERE id=?",(morning_hour,morning_enabled,reminders_enabled,tid)).rowcount:raise HTTPException(404)
+            # Disabling is immediately reflected in queued, not-yet-delivered reminders.
+            for enabled,prefix in ((morning_enabled,"morning"),(reminders_enabled,"remind")):
+                if not enabled:c.execute("UPDATE outbox SET sent=2,last_error=NULL WHERE tenant_id=? AND sent=0 AND dedup LIKE ?",(tid,prefix+":"+str(tid)+":%"))
+        return RedirectResponse(f"/studio/{tid}#notifications",303)
     @app.post("/studio/{tid}/vk-settings")
     def update_vk(tid:int,token:str=Form(""),owner_id:int=Form(0),enabled:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)

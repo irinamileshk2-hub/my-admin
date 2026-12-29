@@ -208,6 +208,186 @@ class Core(unittest.TestCase):
         access.logout(self.db,activated)
         self.assertIsNone(access.session(self.db,activated))
 
+    def test_public_landing_and_lead_lifecycle(self):
+        from app import pilot
+        public=TestClient(create_app(self.db,False,public_only=True),base_url="https://testserver")
+        operator=TestClient(create_app(self.db,False))
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass"}):
+            operator.auth=("admin","operator-pass")
+            root=public.get("/")
+            self.assertEqual(root.status_code,200)
+            self.assertIn("Попробовать бесплатно",root.text)
+            self.assertIn("Учебный пример",root.text)
+            self.assertEqual(public.get("/health").json()["service"],"my-admin-public")
+            self.assertEqual(operator.get("/health").json()["service"],"my-admin-operator")
+            data={"name":"Анна <script>","specialty":pilot.SPECIALTIES[0],
+                  "vk_profile":"https://vk.ru/id123","vk_group":"vk.ru/club321",
+                  "csrf_token":public.cookies[pilot.LEAD_COOKIE]}
+            self.assertEqual(public.post("/request",data={**data,"csrf_token":"wrong"}).status_code,403)
+            self.assertEqual(public.post("/request",data={**data,"vk_profile":"https://example.com/fake"}).status_code,400)
+            self.assertIn("Заявка принята",public.post("/request",data=data).text)
+            self.assertEqual(public.post("/request",data={**data,"vk_profile":"123"}).status_code,200)
+            self.assertEqual(public.post("/request",data={**data,"vk_profile":"id234","website":"spam"}).status_code,200)
+            rows=self.db.rows("SELECT * FROM pilot_leads")
+            self.assertEqual(len(rows),1)
+            self.assertEqual(len(self.db.rows("SELECT * FROM onboarding")),0)
+            self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),0)
+            page=operator.get("/master-admin/leads")
+            self.assertIn("Анна &lt;script&gt;",page.text)
+            self.assertNotIn("Анна <script>",page.text)
+            self.assertEqual(public.get("/master-admin/leads").status_code,404)
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',page.text)[1]
+            self.assertEqual(operator.post(f'/master-admin/leads/{rows[0]["id"]}',data={"csrf_token":csrf,"status":"contacted"}).status_code,200)
+            self.assertEqual(self.db.rows("SELECT status FROM pilot_leads")[0]["status"],"contacted")
+            self.assertEqual(public.get("/").status_code,200)
+            self.assertNotIn("id123",public.get("/").text)
+
+    def test_pilot_feedback_private_review_and_dedup(self):
+        from app import access
+        client,a,_=self.master_client()
+        other,b,_=self.master_client()
+        data={"csrf_token":a["csrf"],"kind":"problem","body":"Не получилась запись <тест>"}
+        self.assertEqual(client.post("/master/feedback",data={**data,"csrf_token":b["csrf"]}).status_code,403)
+        for _ in range(2):
+            self.assertEqual(client.post("/master/feedback",data=data).status_code,200)
+        feedback=self.db.rows("SELECT * FROM pilot_feedback")
+        self.assertEqual(len(feedback),1)
+        self.assertIn("Не получилась запись &lt;тест&gt;",client.get("/master/feedback").text)
+        self.assertNotIn("Не получилась запись",other.get("/master/feedback").text)
+        self.assertEqual(other.get("/master-admin/feedback").status_code,404)
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass"}):
+            op=TestClient(create_app(self.db,False));op.auth=("admin","operator-pass")
+            r=op.get("/master-admin/feedback")
+            self.assertIn("Не получилась запись &lt;тест&gt;",r.text)
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',r.text)[1]
+            self.assertEqual(op.post(f'/master-admin/feedback/{feedback[0]["id"]}',data={"csrf_token":csrf,"resolved":1}).status_code,200)
+            self.assertIn("Решено",client.get("/master/feedback").text)
+
+    def test_pilot_trial_is_explicit_idempotent_and_no_auto_shutdown(self):
+        from app import access,onboarding as ob,pilot
+        client,a,_=self.master_client()
+        test,b,_=self.master_client("test")
+        with self.assertRaises(ValueError):pilot.start_trial(self.db,a["draft_id"])
+        tid=ob.connect(self.db,a["draft_id"],"333",999,"token")
+        tb=ob.connect(self.db,b["draft_id"],"444",888,"token")
+        with self.db.tx(True) as c:
+            c.execute("UPDATE tenants SET enabled=1 WHERE id IN (?,?)",(tid,tb))
+        receive(self.db,self.db.tenant(tid),[],"123")
+        receive(self.db,self.db.tenant(tb),[],"123")
+        with self.assertRaises(ValueError):pilot.start_trial(self.db,a["draft_id"])
+        with self.db.tx(True) as c:c.execute("UPDATE master_accounts SET notification_checked=1 WHERE id IN (?,?)",(a["id"],b["id"]))
+        with self.assertRaises(ValueError):pilot.start_trial(self.db,b["draft_id"])
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass"}):
+            op=TestClient(create_app(self.db,False));op.auth=("admin","operator-pass")
+            url=f'/master-admin/{a["draft_id"]}/start-trial'
+            r=op.get(f'/onboarding/{a["draft_id"]}')
+            self.assertIn("Начать 30-дневный пилот",r.text)
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',r.text)[1]
+            self.assertEqual(client.post(url,data={"csrf_token":a["csrf"],"confirmed":1}).status_code,404)
+            self.assertEqual(op.post(url,data={"csrf_token":csrf}).status_code,400)
+            self.assertEqual(op.post(url,data={"csrf_token":csrf,"confirmed":1}).status_code,200)
+            overview=op.get("/master-admin/pilots")
+            self.assertIn("Пилот до",overview.text)
+            self.assertEqual(client.get("/master-admin/pilots").status_code,404)
+        current=access.session(self.db,client.cookies[access.COOKIE])
+        self.assertIsNotNone(current["trial_started"])
+        pilot.start_trial(self.db,a["draft_id"],now=utcnow()+timedelta(days=1))
+        self.assertEqual(access.session(self.db,client.cookies[access.COOKIE])["trial_started"],current["trial_started"])
+        self.assertIn("Пилот до",client.get("/master").text)
+        with self.db.tx(True) as c:c.execute("UPDATE master_accounts SET trial_started=? WHERE id=?",(stamp(utcnow()-timedelta(days=31)),a["id"]))
+        self.assertIn("Пробный период завершён",client.get("/master").text)
+        self.assertEqual(self.db.tenant(tid)["enabled"],1)
+        self.assertEqual(client.get(f"/studio/{tid}").status_code,200)
+
+    def test_pilot_results_scope_period_and_no_false_revenue(self):
+        from app import onboarding as ob,pilot
+        c,a,_=self.master_client()
+        tid=ob.connect(self.db,a["draft_id"],"333",999,"token")
+        with self.db.tx(True) as x:
+            x.execute("UPDATE tenants SET enabled=1 WHERE id=?",(tid,))
+            for peer in (1,1,2):self.db.record(x,tid,peer,"user","вопрос")
+            self.db.record(x,tid,999,"owner_user","вопрос мастера")
+            self.db.record(x,self.second,33,"user","чужая запись")
+            x.execute("INSERT INTO history(tenant_id,peer,role,content,created) VALUES(?,?,?,?,?)",(tid,7,"user","прошлое",stamp(utcnow()-timedelta(days=40))))
+            x.execute("INSERT INTO history(tenant_id,peer,role,content) VALUES(?,?,?,?)",(tid,7,"user","без даты"))
+            for key,peer in (("reply:"+str(tid)+":1",1),("reply:"+str(tid)+":2",2),("owner:"+str(tid)+":3",999),("reply:"+str(tid)+":4",999)):
+                self.db.enqueue(x,tid,peer,"ответ",dedup=key)
+            x.execute("UPDATE outbox SET sent=1 WHERE dedup IN (?,?,?)",(f"reply:{tid}:1",f"owner:{tid}:3",f"reply:{tid}:4"))
+        service=self.db.services(tid)[0]["id"]
+        self.assertTrue(self.book(tid=tid,peer=1,sid=service)[1])
+        self.assertTrue(self.book(tid=self.second,peer=22,sid=self.sid2)[1])
+        vals=pilot.stats(self.db,tid,30)
+        self.assertEqual((vals["messages"],vals["peers"],vals["delivered"],vals["appointments"],vals["amount"]),(3,2,1,1,1700))
+        self.assertNotIn("2500",c.get("/master/results").text)
+        r=c.get("/master/results?days=7")
+        self.assertIn("1 700 ₽",r.text)
+        self.assertIn("не полученная выручка",r.text)
+        self.assertEqual(c.get("/master/results?days=300").status_code,400)
+        self.assertNotIn("вопрос",r.text)
+
+    def test_master_notification_preferences_and_queued_messages(self):
+        from app import onboarding as ob
+        client,a,_=self.master_client()
+        tid=ob.connect(self.db,a["draft_id"],"333",999,"token")
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET enabled=1 WHERE id=?",(tid,))
+        t=self.db.tenant(tid)
+        self.assertTrue(self.book(tid=tid,peer=123,sid=self.db.services(tid)[0]["id"])[1])
+        appt=self.db.rows("SELECT * FROM appointments WHERE tenant_id=?",(tid,))[0]
+        with self.db.tx(True) as c:
+            self.db.enqueue(c,tid,123,"reminder",dedup=f'remind:{tid}:{appt["id"]}')
+            self.db.enqueue(c,tid,999,"daily",dedup=f'morning:{tid}:2026-12-29')
+            self.db.enqueue(c,tid,123,"booking change",dedup="booking-change-test")
+        data={"csrf_token":a["csrf"],"morning_hour":9,"morning_enabled":0,"reminders_enabled":0}
+        self.assertEqual(client.post(f"/studio/{self.second}/notifications",data=data).status_code,404)
+        self.assertEqual(client.post(f"/studio/{tid}/notifications",data={**data,"morning_hour":25}).status_code,400)
+        self.assertEqual(client.post(f"/studio/{tid}/notifications",data=data).status_code,200)
+        t=self.db.tenant(tid)
+        self.assertEqual((t["morning_hour"],t["morning_enabled"],t["reminders_enabled"]),(9,0,0))
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE tenant_id=? AND sent=2",(tid,))),2)
+        self.assertEqual(self.db.rows("SELECT sent FROM outbox WHERE dedup='booking-change-test'")[0]["sent"],0)
+        before=len(self.db.rows("SELECT * FROM outbox WHERE tenant_id=?",(tid,)))
+        reminders(self.db,t,now=utcnow()+timedelta(days=1))
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE tenant_id=?",(tid,))),before)
+        self.assertEqual(self.db.tenant(self.second)["reminders_enabled"],1)
+        self.assertEqual(client.post(f"/studio/{tid}/notifications",data={**data,"morning_enabled":1}).status_code,200)
+        t=self.db.tenant(tid)
+        day=utcnow().astimezone(ZoneInfo(t["timezone"])).replace(hour=8,minute=59,second=0,microsecond=0)+timedelta(days=3)
+        reminders(self.db,t,now=day)
+        key=f"morning:{tid}:{day.date()}"
+        self.assertFalse(self.db.rows("SELECT * FROM outbox WHERE dedup=?",(key,)))
+        reminders(self.db,t,now=day+timedelta(minutes=1))
+        reminders(self.db,t,now=day+timedelta(hours=1))
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup=?",(key,))),1)
+
+    def test_public_probe_requires_tls_service_marker_and_private_operator_paths(self):
+        from app.public_probe import check
+        from urllib.error import HTTPError
+        from io import BytesIO
+        host="example.test"
+        class Response(BytesIO):
+            def __init__(self,url,body):
+                super().__init__(body.encode());self.url=url
+            def geturl(self):return self.url
+        def open_url(url,timeout=7):
+            if url.endswith("/health"):
+                return Response(url,'{"status":"ok","db":true,"service":"my-admin-public"}')
+            if url.endswith(("/master-admin/invites","/onboarding/new","/studio")):
+                raise HTTPError(url,404,"not found",None,None)
+            return Response(url.replace("http://","https://"),"Мой администратор")
+        self.assertTrue(check(host,open_url))
+        def incorrect(url,timeout=7):
+            if url.endswith("/health"):return Response(url,'{"status":"ok","db":true,"service":"my-admin-operator"}')
+            return open_url(url)
+        with self.assertRaises(ValueError):check(host,incorrect)
+        def exposed(url,timeout=7):
+            if url.endswith("/master-admin/invites"):return Response(url,"Admin")
+            return open_url(url)
+        with self.assertRaises(ValueError):check(host,exposed)
+        def insecure(url,timeout=7):
+            if url.startswith("http://"):return Response(url,"Мой администратор")
+            return open_url(url)
+        with self.assertRaises(ValueError):check(host,insecure)
+
     def test_onboarding_two_studios(self):
         from app.onboarding import Profile,save,connect
         def profile(name,price):

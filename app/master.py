@@ -5,7 +5,7 @@ import secrets
 from fastapi import Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from . import access, onboarding as ob
+from . import access, onboarding as ob, pilot
 from .store import stamp, utcnow, parse_dt
 from .ui import e, page
 
@@ -41,11 +41,15 @@ def connection_label(t):
     return "Ожидаем свежего ответа VK"
 
 def admin_card(db,did,hidden):
-    rows=db.rows("SELECT login,active,vk_group,vk_profile,training_step FROM master_accounts WHERE draft_id=?",(did,))
+    rows=db.rows("SELECT a.login,a.active,a.vk_group,a.vk_profile,a.training_step,a.trial_started,a.notification_checked,o.kind,o.tenant_id FROM master_accounts a JOIN onboarding o ON o.id=a.draft_id WHERE a.draft_id=?",(did,))
     if rows:
         a=rows[0]
         contact=f'<p>Группа: {e(a["vk_group"] or "не указана")}<br>Личная страница VK: {e(a["vk_profile"] or "не указана")}</p>'
-        return f'''<section><h2>Кабинет мастера</h2>{contact}<p>Логин: <b>{e(a["login"])}</b> · {"Доступ открыт" if a["active"] else "Доступ закрыт"} · обучение {a["training_step"]}/{len(LESSONS)}</p>
+        t=db.tenant(a["tenant_id"]) if a["tenant_id"] else None
+        ready= a["kind"]=="pilot" and not a["trial_started"] and t and connection_label(t)=="Подключён" and a["notification_checked"] and a["active"]
+        trial=pilot.trial_text(a,t) if a["kind"]=="pilot" else "Тестовый кабинет"
+        start=f'<form method="post" action="/master-admin/{did}/start-trial">{hidden}<label class="checkline" style="white-space:normal"><input type="checkbox" name="confirmed" value="1" required>Проверили ответы, запись и отмену с клиентского аккаунта в VK</label><button>Начать 30-дневный пилот</button></form>' if ready else ""
+        return f'''<section><h2>Кабинет мастера</h2>{contact}<p>Логин: <b>{e(a["login"])}</b> · {"Доступ открыт" if a["active"] else "Доступ закрыт"} · обучение {a["training_step"]}/{len(LESSONS)}</p><p>{e(trial)} · {"уведомления проверены" if a["notification_checked"] else "уведомления не проверены"}</p>{start}
         <div class="row"><form method="post" action="/master-admin/{did}/reset">{hidden}<button class="secondary">Ссылка восстановления</button></form>
         <form method="post" action="/master-admin/{did}/disable">{hidden}<button class="secondary">Отозвать доступ</button></form></div></section>'''
     return f'<section><h2>Кабинет мастера</h2><p>Пригласите мастера в уже заполненную анкету. Настройки останутся прежними.</p><form method="post" action="/master-admin/{did}/activate">{hidden}<button>Создать ссылку для входа</button></form></section>'
@@ -189,6 +193,8 @@ def install_routes(app,db,admin,check,hidden,public_only):
         progress=min(len(LESSONS),info["training_step"])
         status=connection_label(t)
         group=info["vk_group"] or "Группа пока не указана"
+        trial=pilot.trial_text(info,t) if info["kind"]=="pilot" else "Тестовый кабинет"
+        results='<a class="btn secondary" href="/master/results">Мои результаты</a>' if t else ""
         if not t:
             work='<p>Мы получили данные. Администратор свяжется с вами для подключения сообщества VK. Не отправляйте ключи и пароли.</p><a class="btn secondary" href="/master/profile">Проверить / изменить анкету</a>'
         else:
@@ -202,6 +208,7 @@ def install_routes(app,db,admin,check,hidden,public_only):
           <div class="step"><span class="step-index">{"✓" if t else "2"}</span><div style="flex:1"><b>Подключение VK</b><p>{e(group)}</p>{work}</div></div>
           <div class="step"><span class="step-index">{"✓" if progress==len(LESSONS) else "3"}</span><div style="flex:1"><b>Познакомьтесь с администратором</b><p class="muted">4 коротких примера, без реальных записей и сообщений.</p><div class="progress"><span style="width:{100*progress/len(LESSONS):.0f}%"></span></div><a class="btn secondary" href="/master/learn">{"Повторить подсказки" if progress==len(LESSONS) else "Пройти обучение"}</a></div></div>
           <div class="step"><span class="step-index">{"✓" if info["notification_checked"] else "4"}</span><div style="flex:1"><b>Проверьте уведомления</b><p class="muted">{"Уведомления проверены" if info["notification_checked"] else "Доступно после подключения группы."}</p>{notice}</div></div></div></section>
+          <section><h2>Пробное использование</h2><p>{e(trial)}</p><div class="row">{results}<a class="btn secondary" href="/master/feedback">Сообщить о проблеме / оставить отзыв</a></div></section>
           <section><h2>Что бот делает за вас</h2><p>Отвечает о ценах и свободном времени, записывает после подтверждения, переносит и отменяет запись. Вы видите всё в календаре и можете вмешаться в любой диалог.</p><p class="muted">Если не знает ответа или не может выполнить действие, передаёт вопрос вам.</p></section></div>''',master=True)
 
     @app.get("/master/profile")
@@ -259,3 +266,5 @@ def install_routes(app,db,admin,check,hidden,public_only):
                 raise HTTPException(409,"Пробное уведомление ещё не отправлено")
             c.execute("UPDATE master_accounts SET notification_checked=1 WHERE id=?",(a.account["id"],))
         return RedirectResponse("/master",303)
+
+    pilot.install_routes(app,db,admin,owner,check,hidden,public_only)

@@ -1,0 +1,23 @@
+# Standalone HTTPS proxy, only used if the server has no existing listener on 80/443.
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?domain required}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - edge_data:/data
+      - edge_config:/config
+    networks:
+      - public-web
+networks:
+  public-web:
+    external: true
+    name: my-admin-public-web
+volumes:
+  edge_data:
+  edge_config:

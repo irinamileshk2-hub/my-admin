@@ -44,12 +44,20 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8791:8080"
+    networks:
+      default: {}
+      public-web:
+        aliases:
+          - my-admin-master-web
     restart: unless-stopped
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8080/health',timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 6
+networks:
+  public-web:
+    name: my-admin-public-web
 volumes:
   my_admin_pg:
   my_admin_data:

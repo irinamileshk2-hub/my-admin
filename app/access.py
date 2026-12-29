@@ -144,7 +144,7 @@ def login(db,name,password):
 
 def session(db,raw):
     if not raw or not TOKEN_RE.fullmatch(raw):return None
-    rows=db.rows("""SELECT a.id,a.draft_id,a.login,a.training_step,a.notification_checked,a.vk_group,a.vk_profile,
+    rows=db.rows("""SELECT a.id,a.draft_id,a.login,a.training_step,a.notification_checked,a.trial_started,a.vk_group,a.vk_profile,
       o.tenant_id,o.kind,o.profile,s.csrf FROM master_sessions s
       JOIN master_accounts a ON a.id=s.account_id JOIN onboarding o ON o.id=a.draft_id
       WHERE s.token_hash=? AND s.expires>? AND a.active=1""",(digest(raw),stamp(utcnow())))

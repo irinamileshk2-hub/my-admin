@@ -47,6 +47,9 @@ def snapshot(db,workers=None):
             "supervisor_error":bool(getattr(workers,"supervisor_error",None)),
             "oldest_pending_inbox":db.rows("SELECT min(received) oldest FROM inbox WHERE done=0")[0]["oldest"],
             "oldest_pending_outbox":db.rows("SELECT min(queued) oldest FROM outbox WHERE sent=0")[0]["oldest"],
+            "pilot_leads_new":db.rows("SELECT count(*) n FROM pilot_leads WHERE status='new'")[0]["n"],
+            "pilot_feedback_open":db.rows("SELECT count(*) n FROM pilot_feedback WHERE resolved=0")[0]["n"],
+            "pilot_accounts_started":db.rows("SELECT count(*) n FROM master_accounts WHERE active=1 AND trial_started IS NOT NULL")[0]["n"],
             "messages_sent":db.rows("SELECT count(*) n FROM outbox WHERE sent=1")[0]["n"],
             "outbox_pending":db.rows("SELECT count(*) n FROM outbox WHERE sent=0")[0]["n"]}
 
@@ -113,13 +116,29 @@ def publish(report,token,issue=ISSUE):
                       "X-GitHub-Api-Version":"2022-11-28"},json={"body":body})
         r.raise_for_status()
 
+def public_readiness():
+    """Periodic external HTTPS check; publish only the resulting status."""
+    from urllib.parse import urlsplit
+    from .access import public_base
+    from .public_probe import check
+    try:
+        base=public_base(os.getenv("PUBLIC_BASE_URL",""))
+        if not base:return "not_configured"
+        check(urlsplit(base).netloc)
+        return "ready"
+    except Exception:return "pending_or_wrong_route"
+
 def run(db,workers):
     token=os.getenv("GITHUB_REPORTER_TOKEN","")
     if not token:return
     previous=None; previous_pilot=None; last_report=0.0
+    public_status=None; last_public_check=0.0
     while not workers.stop.is_set():
         try:
+            if public_status is None or time.monotonic()-last_public_check>=300:
+                public_status=public_readiness();last_public_check=time.monotonic()
             report=snapshot(db,workers)
+            report["public_https"]=public_status
             if report!=previous or time.monotonic()-last_report>=300:
                 publish(report,token);previous=report;last_report=time.monotonic()
                 log.info("GITHUB_DIAGNOSTICS_PUBLISHED")
