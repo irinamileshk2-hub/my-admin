@@ -5,6 +5,7 @@ import secrets
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Form, HTTPException, Depends, Request, File, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -16,6 +17,7 @@ from .reporter import run as run_reporter
 
 from .ui import e, page, calendar, services_panel, hours_panel
 from . import onboarding as ob
+from . import manual
 
 def create_app(db=None, start_workers=True):
     db=db or Store.runtime()
@@ -167,6 +169,74 @@ def create_app(db=None, start_workers=True):
         <section id="inbox"><div class="sectionhead"><h2>Диалоги, требующие внимания</h2><a class="btn secondary" href="/studio/{tid}/dialogs">История и поиск</a></div>{incidents}{hrows or '<p class="muted">Нет необработанных вопросов.</p>'}</section>
         <section><details><summary>Техническая диагностика</summary><p class="muted">Вызовов AI: {stats["calls"]} · ошибок: {stats["errors"]} · токены: {stats["inp"]} / {stats["output_tokens"]} · ожидают обработки: {incoming} · ожидают отправки: {queue}</p><div class="scroll"><table><tr><th>Время UTC</th><th>Модель</th><th>Результат</th><th>Время</th><th>Токены</th></tr>{diagnostics}</table></div></details></section>"""
         return page(t["name"],body)
+    def calendar_studio(tid):
+        try:return db.tenant(tid)
+        except ValueError:raise HTTPException(404)
+    def calendar_page(t,title,body):
+        return page(title,f'<div class="site-home"><p><a href="/studio/{t["id"]}#calendar">← Календарь · {e(t["name"])}</a></p><section><h1>{e(title)}</h1>{body}</section></div>')
+    def calendar_error(t,exc):
+        response=calendar_page(t,"Не удалось изменить календарь",f'<p>{e(exc)}</p><p>Вернитесь назад и поправьте данные. Исходные записи сохранены.</p>')
+        response.status_code=400
+        return response
+    @app.get("/studio/{tid}/booking/new")
+    def booking_new(tid:int,_=Depends(admin)):
+        t=calendar_studio(tid)
+        choices="".join(f'<option value="{s["id"]}">{e(s["name"])} · {s["price"]} ₽ · {s["minutes"]} мин</option>' for s in db.services(tid))
+        return calendar_page(t,"Новая запись",f'<p class="muted">Запись с телефона или личной встречи занимает общий календарь, даже если бот выключен.</p><form method="post" action="/studio/{tid}/booking/new">{hidden()}<label>Имя клиента<input name="client_name" maxlength="160"></label><label>VK ID клиента (если известен)<input type="number" min="0" name="peer" value="0"></label><label>Услуга<select name="service_id" required>{choices}</select></label><label>Дата и время ({e(t["timezone"])})<input required type="datetime-local" name="start"></label><label class="checkline"><input type="checkbox" name="notify" value="1">Отправить подтверждение в VK (если указан ID)</label><p class="muted">Если указан VK ID, бот также поставит напоминание о записи; без ID запись только в календаре.</p><button>Создать запись</button></form>')
+    @app.post("/studio/{tid}/booking/new")
+    def booking_add(tid:int,service_id:int=Form(),start:str=Form(),client_name:str=Form(""),peer:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token);t=calendar_studio(tid)
+        try:aid=manual.add(db,tid,service_id,start,client_name,peer,notify==1)
+        except (ValueError,OverflowError) as exc:return calendar_error(t,exc)
+        return RedirectResponse(f"/studio/{tid}/booking/{aid}",303)
+    @app.get("/studio/{tid}/booking/{aid}")
+    def booking_detail(tid:int,aid:int,_=Depends(admin)):
+        t=calendar_studio(tid)
+        rows=db.rows("SELECT * FROM appointments WHERE tenant_id=? AND id=?",(tid,aid))
+        if not rows:raise HTTPException(404)
+        r=rows[0];active=bool(r["active"] and parse_dt(r["start"])>utcnow())
+        start=parse_dt(r["start"]).astimezone(ZoneInfo(t["timezone"]))
+        customer=e(r["client_name"] or ("VK "+str(r["peer"]) if r["peer"] else "Клиент"))
+        link=f'<p><a href="{e(dialog_link(t["group_id"],r["peer"]))}">Открыть диалог VK ↗</a></p>' if r["peer"] else ""
+        notify='<label class="checkline"><input name="notify" value="1" type="checkbox">Уведомить клиента в VK</label>' if r["peer"] else ""
+        actions=f'<form method="post" action="/studio/{tid}/booking/{aid}/move">{hidden()}<label>Новое время<input type="datetime-local" name="start" value="{start:%Y-%m-%dT%H:%M}" required></label>{notify}<button>Перенести запись</button></form><hr><form method="post" action="/studio/{tid}/booking/{aid}/cancel">{hidden()}{notify}<label class="checkline"><input type="checkbox" name="confirmed" value="1" required>Подтверждаю отмену</label><button class="secondary">Отменить запись</button></form>' if active else '<p class="muted">Запись завершена или отменена.</p>'
+        return calendar_page(t,r["service_name"],f'<p><b>{customer}</b> · {r["price"]} ₽</p><p>{e(local_label(t,parse_dt(r["start"])))}</p>{link}{actions}')
+    @app.post("/studio/{tid}/booking/{aid}/move")
+    def booking_move(tid:int,aid:int,start:str=Form(),notify:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token);t=calendar_studio(tid)
+        try:new_id=manual.change(db,tid,aid,start,notify==1)
+        except (ValueError,OverflowError) as exc:return calendar_error(t,exc)
+        return RedirectResponse(f"/studio/{tid}/booking/{new_id}",303)
+    @app.post("/studio/{tid}/booking/{aid}/cancel")
+    def booking_cancel(tid:int,aid:int,confirmed:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token);t=calendar_studio(tid)
+        if confirmed!=1:raise HTTPException(400,"Подтвердите отмену")
+        try:manual.change(db,tid,aid,None,notify==1)
+        except ValueError as exc:return calendar_error(t,exc)
+        return RedirectResponse(f"/studio/{tid}#calendar",303)
+    @app.get("/studio/{tid}/block/new")
+    def block_new(tid:int,_=Depends(admin)):
+        t=calendar_studio(tid)
+        return calendar_page(t,"Закрыть время",f'<p>Перерыв, отпуск или личные дела. Уже существующие записи не отменяются.</p><form method="post" action="/studio/{tid}/block/new">{hidden()}<label>Начало<input type="datetime-local" name="start" required></label><label>Конец<input type="datetime-local" name="end" required></label><button>Закрыть время</button></form>')
+    @app.post("/studio/{tid}/block/new")
+    def block_add(tid:int,start:str=Form(),end:str=Form(),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token);t=calendar_studio(tid)
+        try:manual.close_time(db,tid,start,end)
+        except (ValueError,OverflowError) as exc:return calendar_error(t,exc)
+        return RedirectResponse(f"/studio/{tid}#calendar",303)
+    @app.get("/studio/{tid}/block/{bid}")
+    def block_detail(tid:int,bid:int,_=Depends(admin)):
+        t=calendar_studio(tid)
+        rows=db.rows("SELECT * FROM blocks WHERE tenant_id=? AND id=?",(tid,bid))
+        if not rows:raise HTTPException(404)
+        r=rows[0]
+        return calendar_page(t,"Закрытое время",f'<p>{e(local_label(t,parse_dt(r["start"])))} — {e(local_label(t,parse_dt(r["end"])))}</p><form method="post" action="/studio/{tid}/block/{bid}/open">{hidden()}<button>Открыть для записи</button></form>')
+    @app.post("/studio/{tid}/block/{bid}/open")
+    def block_open(tid:int,bid:int,csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token);t=calendar_studio(tid)
+        try:manual.open_time(db,tid,bid)
+        except ValueError as exc:return calendar_error(t,exc)
+        return RedirectResponse(f"/studio/{tid}#calendar",303)
     @app.post("/studio/{tid}/service")
     def service(tid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)

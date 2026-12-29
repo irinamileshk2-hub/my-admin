@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS appointments (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
  peer INTEGER NOT NULL, service_id INTEGER NOT NULL REFERENCES services(id),
  service_name TEXT NOT NULL, price INTEGER NOT NULL,
- start TEXT NOT NULL, "end" TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created TEXT,
+ start TEXT NOT NULL, "end" TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created TEXT, client_name TEXT NOT NULL DEFAULT '',
  CHECK(start<"end")
 );
 CREATE INDEX IF NOT EXISTS appt_window ON appointments(tenant_id,start,"end",active);
@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS metrics (
 
 # Additive migrations keep the previous release compatible with existing data.
 ADDITIONS={
-    "appointments":{"created":"TEXT"},
+    "appointments":{"created":"TEXT","client_name":"TEXT NOT NULL DEFAULT ''"},
     "tenants":{"poll_gap_at":"TEXT"},
     "inbox":{"attempts":"INTEGER NOT NULL DEFAULT 0","retry_at":"TEXT NOT NULL DEFAULT ''","last_error":"TEXT","received":"TEXT"},
     "outbox":{"last_error":"TEXT","queued":"TEXT"},
@@ -284,15 +284,16 @@ class Store:
             if kind=="move":
                 old=c.execute("SELECT * FROM appointments WHERE tenant_id=? AND peer=? AND id=? AND active=1",(tid,peer,a["booking_id"])).fetchone()
                 if not old or old["start"]<=stamp(utcnow()) or old["service_id"]!=s["id"]: return "Запись не найдена.",False
+                end=start+(parse_dt(old["end"])-parse_dt(old["start"]))
             if not valid_window(t,start,end) or collision(c,tid,start,end,old["id"] if old else -1):
                 return "Это время уже недоступно. Давайте выберем другое.",False
             if old:
                 c.execute("UPDATE appointments SET active=0 WHERE id=?",(old["id"],))
             price=old["price"] if old else s["price"]
-            c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created)
-                VALUES(?,?,?,?,?,?,?,?)""",(tid,peer,s["id"],s["name"],price,stamp(start),stamp(end),stamp(utcnow())))
+            c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created,client_name)
+                VALUES(?,?,?,?,?,?,?,?,?)""",(tid,peer,s["id"],old["service_name"] if old else s["name"],price,stamp(start),stamp(end),stamp(utcnow()),old["client_name"] if old else ""))
             label="Запись перенесена" if old else "Вы записаны"
-            return f'{label}: {s["name"]}, {local_label(t,start)}, {price} ₽.',True
+            return f'{label}: {old["service_name"] if old else s["name"]}, {local_label(t,start)}, {price} ₽.',True
         if kind=="cancel":
             row=c.execute("SELECT * FROM appointments WHERE tenant_id=? AND peer=? AND id=? AND active=1 AND start>?",
                           (tid,peer,a["booking_id"],stamp(utcnow()))).fetchone()

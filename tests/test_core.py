@@ -561,6 +561,64 @@ class Core(unittest.TestCase):
         self.assertEqual(self.db.rows("SELECT sent FROM outbox ORDER BY id"),[{"sent":2},{"sent":0}])
         self.assertIsNone(self.db.tenant(self.tid)["poll_gap_at"])
 
+    def test_manual_booking_calendar_conflicts_and_preserves_conditions(self):
+        from app.manual import add,change,close_time,open_time
+        # Master can accept a phone booking while AI is paused.
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET enabled=0 WHERE id=?",(self.tid,))
+        aid=add(self.db,self.tid,self.sid,self.day+"T10:15","Анна")
+        self.assertEqual(self.active()[0]["client_name"],"Анна")
+        self.assertEqual(self.active()[0]["peer"],0)
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET enabled=1 WHERE id=?",(self.tid,))
+        self.assertFalse(self.book(peer=1)[1])
+        self.assertTrue(self.book(self.second,peer=1,sid=self.sid2)[1])
+        self.assertNotIn(self.start,self.db.available(self.tid,self.sid,self.day))
+        with self.assertRaises(ValueError):close_time(self.db,self.tid,self.day+"T10:00",self.day+"T12:00")
+        bid=close_time(self.db,self.tid,self.day+"T13:00",self.day+"T15:00")
+        with self.assertRaises(ValueError):change(self.db,self.tid,aid,self.day+"T13:00")
+        self.assertEqual(self.active()[0]["id"],aid)
+        with self.assertRaises(ValueError):open_time(self.db,self.second,bid)
+        open_time(self.db,self.tid,bid)
+        self.db.service(self.tid,"Маникюр",2200,60)
+        moved=change(self.db,self.tid,aid,self.day+"T13:15")
+        row=self.active()[0]
+        self.assertEqual((row["id"],row["price"],row["client_name"]),(moved,1800,"Анна"))
+        from app.store import parse_dt
+        self.assertEqual(parse_dt(row["end"])-parse_dt(row["start"]),timedelta(minutes=90))
+        with self.assertRaises(ValueError):change(self.db,self.second,moved,None)
+        change(self.db,self.tid,moved,None)
+        self.assertEqual(self.active(),[])
+        self.assertEqual(self.db.rows("SELECT * FROM outbox"),[])
+
+    def test_web_manual_booking_and_block(self):
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"secret"}):
+            client=TestClient(create_app(self.db,False));client.auth=("admin","secret")
+            base=f"/studio/{self.tid}"
+            home=client.get(base)
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',home.text)[1]
+            self.assertIn("+ Запись",home.text)
+            self.assertEqual(client.get(base+"/booking/new").status_code,200)
+            data={"csrf_token":csrf,"service_id":self.sid,"start":self.day+"T10:00","client_name":"Анна","peer":123,"notify":1}
+            r=client.post(base+"/booking/new",data=data,follow_redirects=False)
+            self.assertEqual(r.status_code,303)
+            url=r.headers["location"]
+            self.assertIn("Анна",client.get(url).text)
+            self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),1)
+            self.assertEqual(client.get(url.replace(base,f"/studio/{self.second}")).status_code,404)
+            self.assertIn(url,client.get(base+"?week="+self.day).text)
+            r=client.post(url+"/move",data={"csrf_token":csrf,"start":self.day+"T12:00","notify":1},follow_redirects=False)
+            self.assertEqual(r.status_code,303)
+            url=r.headers["location"]
+            self.assertEqual(client.post(url+"/cancel",data={"csrf_token":csrf}).status_code,400)
+            self.assertEqual(client.post(url+"/cancel",data={"csrf_token":csrf,"confirmed":1,"notify":1},follow_redirects=False).status_code,303)
+            self.assertFalse(self.active())
+            r=client.post(base+"/block/new",data={"csrf_token":csrf,"start":self.day+"T10:00","end":self.day+"T12:00"},follow_redirects=False)
+            self.assertEqual(r.status_code,303)
+            bid=self.db.rows("SELECT id FROM blocks")[0]["id"]
+            self.assertIn("Открыть для записи",client.get(base+f"/block/{bid}").text)
+            self.assertEqual(client.post(base+f"/block/{bid}/open",data={"csrf_token":csrf},follow_redirects=False).status_code,303)
+            self.assertFalse(self.db.rows("SELECT * FROM blocks"))
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),3)
+
     def test_restart_persistence(self):
         self.book()
         renewed=Store(self.db.path,self.schema or "public")

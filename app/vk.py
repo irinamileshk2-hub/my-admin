@@ -168,7 +168,7 @@ def reminders(db,t,now=None):
                            dedup=f'remind:{t["id"]}:{r["id"]}')
         if local.hour>=8 and t["owner_id"]:
             today=[r for r in rows if parse_dt(r["start"]).astimezone(local.tzinfo).date()==local.date()]
-            summary="\n".join(f'{local_label(t,parse_dt(r["start"]))} — {r["service_name"]}' for r in today)
+            summary="\n".join(f'{local_label(t,parse_dt(r["start"]))} — {r["service_name"]}{(" · "+r["client_name"]) if r["client_name"] else ""}' for r in today)
             db.enqueue(c,t["id"],t["owner_id"],"🔔 МАСТЕРУ · Расписание на сегодня:\n"+(summary or "Предстоящих записей нет."),
                        dedup=f'morning:{t["id"]}:{local.date()}')
 

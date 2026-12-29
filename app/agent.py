@@ -412,6 +412,7 @@ class Agent:
                 return "Уточните, пожалуйста, на какое именно время (часы и минуты) вас записать?",None,False
             old=next((a for a in own if a["id"]==d.booking_id and a["service_id"]==s["id"]),None) if kind=="move" else None
             if kind=="move" and not old:raise ValueError()
+            if old:end=start+(parse_dt(old["end"])-parse_dt(old["start"]))
             if not valid_window(t,start,end) or collision(c,tid,start,end,old["id"] if old else -1):
                 if start.tzinfo is None:raise ValueError()
                 local=start.astimezone(ZoneInfo(t["timezone"]))
@@ -421,7 +422,7 @@ class Agent:
                     return "Это время недоступно. Ближайшие свободные варианты: "+", ".join(x[11:16] for x in sorted(nearest))+". Какой подойдёт?",None,False
                 return "Это время недоступно. На эту дату других свободных вариантов нет. Подберём другой день?",None,False
             action={"kind":kind,"service_id":s["id"],"start":d.start,"price":s["price"],"minutes":s["minutes"],"booking_id":d.booking_id}
-            body=f'Подтвердите {"перенос" if old else "запись"}: {s["name"]}, {local_label(t,start)}, {old["price"] if old else s["price"]} ₽.'
+            body=f'Подтвердите {"перенос" if old else "запись"}: {old["service_name"] if old else s["name"]}, {local_label(t,start)}, {old["price"] if old else s["price"]} ₽.'
         elif kind=="cancel":
             old=next((a for a in own if a["id"]==d.booking_id),None)
             if not old:raise ValueError()

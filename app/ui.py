@@ -42,8 +42,8 @@ def calendar(db,t,week):
     except ValueError:selected=today
     monday=selected-timedelta(days=selected.weekday());sunday=monday+timedelta(days=6)
     begin=datetime.combine(monday,time.min,tz);end=begin+timedelta(days=7)
-    bookings=db.rows('SELECT service_name,price,peer,start,"end" FROM appointments WHERE tenant_id=? AND active=1 AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
-    blocks=db.rows('SELECT start,"end" FROM blocks WHERE tenant_id=? AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
+    bookings=db.rows('SELECT id,service_name,price,peer,client_name,start,"end" FROM appointments WHERE tenant_id=? AND active=1 AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
+    blocks=db.rows('SELECT id,start,"end" FROM blocks WHERE tenant_id=? AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
     days=[monday+timedelta(days=i) for i in range(7)]
     bands=[work_windows(t,d) for d in days]
     # Show a compact working day but extend it for non-standard hours or bookings.
@@ -76,12 +76,12 @@ def calendar(db,t,week):
             label=f'{a:%H:%M}–{b:%H:%M}'
             if "peer" in r:
                 title=f'{label} · {r["service_name"]} · {r["price"]} ₽'
-                segments.append(f'<a class="booking" style="{g}" href="{e(dialog_link(t["group_id"],r["peer"]))}" title="{e(title)}"><small>{label}</small><b>{e(r["service_name"])}</b><small>{r["price"]} ₽</small></a>')
-            else:segments.append(f'<div class="block" style="{g}"><b>{label}</b>Закрыто</div>')
+                segments.append(f'<a class="booking" style="{g}" href="/studio/{tid}/booking/{r["id"]}" title="{e(title)}"><small>{label}</small><b>{e(r["service_name"])}</b><small>{e(r["client_name"] or str(r["price"])+" ₽")}</small></a>')
+            else:segments.append(f'<a class="block" style="{g}" href="/studio/{tid}/block/{r["id"]}"><b>{label}</b>Закрыто</a>')
         cols.append(f'<div class="daycol" style="height:{height}px">{"".join(segments)}</div>')
     prev=monday-timedelta(days=7);nxt=monday+timedelta(days=7)
     title=f'{monday.day} {MONTHS[monday.month-1]} — {sunday.day} {MONTHS[sunday.month-1]} {sunday.year}'
-    return f'''<section id="calendar" class="calendar"><div class="sectionhead"><div><h2>Календарь записей</h2><p class="muted">{e(title)} · {len(bookings)} записей</p></div><div class="row"><a class="btn secondary" href="?week={prev}#calendar" aria-label="Предыдущая неделя">←</a><a class="btn secondary" href="?week={today}#calendar">Сегодня</a><a class="btn secondary" href="?week={nxt}#calendar" aria-label="Следующая неделя">→</a></div></div><div class="calendar-meta legend"><span><i class="dot"></i>Запись</span><span><i class="dot blocked"></i>Закрыто мастером</span><span><i class="dot closed"></i>Нерабочее время</span></div><div class="calendar-scroll"><div class="cal-grid">{heads}{axis}{"".join(cols)}</div></div></section>'''
+    return f'''<section id="calendar" class="calendar"><div class="sectionhead"><div><h2>Календарь записей</h2><p class="muted">{e(title)} · {len(bookings)} записей</p></div><div class="row"><a class="btn" href="/studio/{tid}/booking/new">+ Запись</a><a class="btn secondary" href="/studio/{tid}/block/new">Закрыть время</a><a class="btn secondary" href="?week={prev}#calendar" aria-label="Предыдущая неделя">←</a><a class="btn secondary" href="?week={today}#calendar">Сегодня</a><a class="btn secondary" href="?week={nxt}#calendar" aria-label="Следующая неделя">→</a></div></div><div class="calendar-meta legend"><span><i class="dot"></i>Запись</span><span><i class="dot blocked"></i>Закрыто мастером</span><span><i class="dot closed"></i>Нерабочее время</span></div><div class="calendar-scroll"><div class="cal-grid">{heads}{axis}{"".join(cols)}</div></div></section>'''
 
 def services_panel(db,t,hidden):
     tid=t["id"]
