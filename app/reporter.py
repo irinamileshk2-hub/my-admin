@@ -10,6 +10,7 @@ from .store import stamp, utcnow
 
 ISSUE="https://api.github.com/repos/irinamileshk2-hub/my-admin/issues/1"
 PILOT_ISSUE=ISSUE.rsplit("/",1)[0]+"/2"
+DEPLOY_ISSUE=ISSUE.rsplit("/",1)[0]+"/4"
 log=logging.getLogger("my-admin")
 
 def safe_error(value):
@@ -93,7 +94,7 @@ def pilot_snapshot(db):
     return report
 
 def publish(report,token,issue=ISSUE):
-    title=("Тестовый диалог: входящие, фактические ответы и решения." if issue==PILOT_ISSUE else "Только технические счётчики и коды ошибок." if issue==ISSUE else "Автоматическая приёмка: синтетические сценарии.")
+    title=("Тестовый диалог: входящие, фактические ответы и решения." if issue==PILOT_ISSUE else "Только технические счётчики и коды ошибок." if issue==ISSUE else "Результат установки и тестов PostgreSQL." if issue==DEPLOY_ISSUE else "Автоматическая приёмка: синтетические сценарии.")
     # JSON string data may contain Markdown fences; a longer fence keeps them literal.
     data=json.dumps(report,ensure_ascii=False,indent=2)
     fence="`"*max(3,max((len(m.group())+1 for m in re.finditer(r"`+",data)),default=3))
@@ -124,7 +125,26 @@ def run(db,workers):
         except Exception as exc:log.warning("GITHUB_PILOT_DIALOGUE_FAILED %s",type(exc).__name__)
         workers.stop.wait(30 if previous is not None else 60)
 
+def deployment_report(exit_code,log_text,environ=None):
+    env=os.environ if environ is None else environ
+    for key in ("GITHUB_REPORTER_TOKEN","LLM_API_KEY","DEMO_VK_TOKEN","ADMIN_PASSWORD","POSTGRES_PASSWORD","DATABASE_URL"):
+        secret=env.get(key,"")
+        if secret:log_text=log_text.replace(secret,"[скрыто]")
+    return {"stage":"postgres_unittest","release":env.get("MY_ADMIN_RELEASE_SHA","unknown"),
+            "exit_code":exit_code,"result":"PASS" if exit_code==0 else "FAIL","log":log_text[-18000:]}
+
 def main():
+    import sys
+    if len(sys.argv)==3 and sys.argv[1]=="--deployment":
+        try:
+            token=os.getenv("GITHUB_REPORTER_TOKEN","")
+            if not token:
+                print("GITHUB_DEPLOY_REPORT_TOKEN_MISSING");return 1
+            publish(deployment_report(int(sys.argv[2]),sys.stdin.read()),token,DEPLOY_ISSUE)
+            print("GITHUB_DEPLOY_REPORT_PUBLISHED");return 0
+        except httpx.HTTPStatusError as exc:print("GITHUB_DEPLOY_REPORT_FAILED HTTP",exc.response.status_code)
+        except Exception as exc:print("GITHUB_DEPLOY_REPORT_FAILED",type(exc).__name__)
+        return 1
     from .store import Store
     token=os.getenv("GITHUB_REPORTER_TOKEN","")
     if not token:

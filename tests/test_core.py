@@ -140,20 +140,20 @@ class Core(unittest.TestCase):
         t=self.db.tenant(self.tid)
         with self.db.tx(True) as c:c.execute("UPDATE appointments SET created=? WHERE id=?",(stamp(start-timedelta(hours=23)),row["id"]))
         reminders(self.db,t,now=start-timedelta(hours=23))
-        self.assertFalse(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'"))
+        self.assertFalse(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE ?",("remind:%",)))
         reminders(self.db,t,now=start-timedelta(hours=2))
         reminders(self.db,t,now=start-timedelta(hours=1))
-        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'")),1)
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE ?",("remind:%",))),1)
         # Booking less than 2h before the appointment: no reminder immediately after confirmation.
         with self.db.tx(True) as c:
-            c.execute("DELETE FROM outbox WHERE dedup LIKE 'remind:%'")
+            c.execute("DELETE FROM outbox WHERE dedup LIKE ?",("remind:%",))
             c.execute("UPDATE appointments SET created=? WHERE id=?",(stamp(start-timedelta(hours=1)),row["id"]))
         reminders(self.db,t,now=start-timedelta(minutes=59))
-        self.assertFalse(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'"))
+        self.assertFalse(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE ?",("remind:%",)))
         # Early booking keeps the 24-hour reminder.
         with self.db.tx(True) as c:c.execute("UPDATE appointments SET created=? WHERE id=?",(stamp(start-timedelta(days=2)),row["id"]))
         reminders(self.db,t,now=start-timedelta(hours=24))
-        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'")),1)
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE ?",("remind:%",))),1)
 
     def test_demo_role_switch_persists_without_model_or_second_account(self):
         tid=self.db.create(244643963,"Demo",owner_id=999,hours=self.hours)
@@ -221,11 +221,34 @@ class Core(unittest.TestCase):
 
     def test_acceptance_harness_records_failures_without_live_api(self):
         from app.acceptance import run_suite
-        report=run_suite(self.db,lambda db:Mock(return_value=Decision(kind="answer",answer="Некорректный ответ")))
+        from contextlib import redirect_stdout
+        import io
+        with redirect_stdout(io.StringIO()):
+            report=run_suite(self.db,lambda db:Mock(return_value=Decision(kind="answer",answer="Некорректный ответ")))
         self.assertEqual(report["total"],9)
         self.assertLess(report["passed"],report["total"])
         self.assertTrue(all(r["checks"] for r in report["scenarios"]))
         self.assertFalse(next(r for r in report["scenarios"] if r["scenario"]=="Перенос")["passed"])
+
+    def test_deploy_failure_report_keeps_error_and_removes_keys(self):
+        from app.reporter import deployment_report
+        report=deployment_report(1,"ERROR: SQL failed\nkey=example-secret",{"LLM_API_KEY":"example-secret","MY_ADMIN_RELEASE_SHA":"test"})
+        self.assertEqual(report["result"],"FAIL")
+        self.assertEqual(report["release"],"test")
+        self.assertIn("SQL failed",report["log"])
+        self.assertNotIn("example-secret",report["log"])
+
+    def test_postgres_placeholder_translation_preserves_percent(self):
+        from app.store import PGConnection
+        c=PGConnection.__new__(PGConnection);c.conn=Mock()
+        c.execute("SELECT '100%'")
+        c.conn.execute.assert_called_once_with("SELECT '100%'")
+        c.conn.reset_mock()
+        c.execute("SELECT ? WHERE 'abc' LIKE 'a%'",("value",))
+        c.conn.execute.assert_called_once_with("SELECT %s WHERE 'abc' LIKE 'a%%'",("value",))
+        # Verify both adapters against the real database when configured.
+        self.assertEqual(self.db.rows("SELECT '100%' AS value")[0]["value"],"100%")
+        self.assertEqual(self.db.rows("SELECT ? AS value WHERE 'abc' LIKE 'a%'",("ok",))[0]["value"],"ok")
 
     def test_provider_failure(self):
         a=Agent(self.db,Mock(side_effect=TimeoutError()))

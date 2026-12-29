@@ -94,7 +94,10 @@ class PGConnection:
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
 
     def execute(self, statement, args=()):
-        return self.conn.execute(statement.replace("?", "%s"), args)
+        # psycopg interprets percent signs as parameter syntax only when parameters
+        # are supplied. Preserve SQL literals (e.g. LIKE patterns/modulo).
+        if not args:return self.conn.execute(statement)
+        return self.conn.execute(statement.replace("%","%%").replace("?", "%s"), args)
 
     def commit(self): self.conn.execute("COMMIT")
     def rollback(self): self.conn.execute("ROLLBACK")

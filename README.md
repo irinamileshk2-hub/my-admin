@@ -42,3 +42,5 @@ git clone https://github.com/irinamileshk2-hub/my-admin.git $Repo
 Установщик проверяет публикацию тестового диалога: `GITHUB_PILOT_DIALOGUE_PUBLISHED N` (N — число обращений). Повторить на VPS: `docker compose exec -T app python -m app.reporter`.
 
 Приёмка с реальной LLM: установщик `-LiveTest` либо `cd /opt/my-admin && docker compose exec -T app python -m app.acceptance`. 9 независимых сценариев, отдельная временная схема PostgreSQL, реальные вызовы выбранной модели, проверка состояния БД и очереди сообщений без отправки в VK. Результаты — [issue #3](https://github.com/irinamileshk2-hub/my-admin/issues/3).
+
+При установке результат тестов PostgreSQL (включая ошибку до запуска новой версии) передаётся в [issue #4](https://github.com/irinamileshk2-hub/my-admin/issues/4). Если тесты провалены, ранее запущенный контейнер не останавливается.
