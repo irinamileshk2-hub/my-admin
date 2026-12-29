@@ -90,7 +90,7 @@ class Agent:
         if self.db.rows("SELECT 1 FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer)) and not owner:return
         if self.db.rows("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)):return
         services=self.db.services(tid)
-        own=self.db.rows("""SELECT id,service_id,service_name,price,start,end FROM appointments
+        own=self.db.rows("""SELECT id,service_id,service_name,price,start,"end" FROM appointments
            WHERE tenant_id=? AND peer=? AND active=1 AND start>=? ORDER BY start""",(tid,peer,stamp(utcnow())))
         history=self.db.rows("SELECT role,content FROM history WHERE tenant_id=? AND peer=? ORDER BY id DESC LIMIT 12",(tid,peer))
         ctx={"now":utcnow().astimezone(ZoneInfo(t["timezone"])).isoformat(),"timezone":t["timezone"],
@@ -124,7 +124,7 @@ class Agent:
         tid=t["id"]; kind=d.kind
         if kind=="answer":return d.answer.strip()[:3000] or "Уточните, пожалуйста, ваш вопрос.",None,False
         if kind=="handoff":
-            c.execute("INSERT OR IGNORE INTO handoff VALUES(?,?)",(tid,peer))
+            c.execute("INSERT INTO handoff VALUES(?,?) ON CONFLICT(tenant_id,peer) DO NOTHING",(tid,peer))
             return "Передаю вопрос мастеру." if t["owner_id"] else "Пожалуйста, обратитесь к мастеру вручную.",None,True
         if kind=="schedule" and owner:
             rows=c.execute("SELECT * FROM appointments WHERE tenant_id=? AND active=1 AND start>=? ORDER BY start LIMIT 30",(tid,stamp(utcnow()))).fetchall()

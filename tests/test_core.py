@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import uuid
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -11,13 +12,23 @@ from zoneinfo import ZoneInfo
 from fastapi.testclient import TestClient
 from app.store import Store, utcnow, stamp
 from app.agent import Agent, Decision
-from app.vk import receive, drain_inbox, drain_outbox, reminders
+from app.vk import receive, drain_inbox, drain_outbox, reminders, api, VKError, vk_hint
 from app.main import create_app
 
 class Core(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
-        self.db=Store(Path(self.temp.name)/"db.sqlite")
+        dsn=os.getenv("TEST_DATABASE_URL")
+        if dsn:
+            import psycopg
+            from psycopg import sql
+            self.schema="test_"+uuid.uuid4().hex
+            with psycopg.connect(dsn,autocommit=True) as conn:
+                conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)))
+            self.db=Store(dsn,self.schema)
+        else:
+            self.schema=None
+            self.db=Store(Path(self.temp.name)/"db.sqlite")
         self.hours={str(i):["09:00","20:00"] for i in range(7)}
         self.tid=self.db.create(111,"Первый",owner_id=999,hours=self.hours)
         self.second=self.db.create(222,"Второй",hours=self.hours)
@@ -27,7 +38,13 @@ class Core(unittest.TestCase):
         self.sid2=self.db.services(self.second)[0]["id"]
         self.day=(utcnow().astimezone(ZoneInfo("Asia/Krasnoyarsk")).date()+timedelta(days=2)).isoformat()
         self.start=self.day+"T10:00+07:00"
-    def tearDown(self):self.temp.cleanup()
+    def tearDown(self):
+        if self.schema:
+            import psycopg
+            from psycopg import sql
+            with psycopg.connect(self.db.path,autocommit=True) as conn:
+                conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(self.schema)))
+        self.temp.cleanup()
     def plan(self,tid,peer,service_id,start=None):
         s=next(s for s in self.db.services(tid) if s["id"]==service_id)
         with self.db.tx(True) as c:return self.db.propose(c,tid,peer,{"kind":"book","service_id":service_id,"start":start or self.start,"price":s["price"],"minutes":s["minutes"]})
@@ -122,8 +139,37 @@ class Core(unittest.TestCase):
         self.assertEqual(self.db.tenant(self.tid)["cursor"],"22")
     def test_restart_persistence(self):
         self.book()
-        renewed=Store(self.db.path)
+        renewed=Store(self.db.path,self.schema or "public")
         self.assertEqual(len(renewed.rows("SELECT * FROM appointments")),1)
+    def test_vk_error_diagnostic_redacts_secret(self):
+        import httpx
+        token="vk1.a.example_secret"
+        t={"token":token}
+        def handler(request):
+            return httpx.Response(200,json={"error":{"error_code":15,"error_msg":"Access denied "+token,"request_params":[{"key":"access_token","value":token}]}})
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            with self.assertRaises(VKError) as cm:
+                api(client,t,"groups.getLongPollServer",group_id=111)
+        hint=vk_hint(cm.exception)
+        self.assertIn("15",hint)
+        self.assertIn("Access denied",hint)
+        self.assertNotIn(token,hint)
+        self.assertIn("Нет доступа",hint)
+    def test_legacy_migration(self):
+        if not self.db.pg:self.skipTest("Migration requires a real PostgreSQL service")
+        from app.migrate import migrate
+        old=Store(Path(self.temp.name)/"old.sqlite")
+        tid=old.create(444,"Legacy",token="secret",hours=self.hours)
+        old.service(tid,"Маникюр",500,60)
+        with self.db.tx(True) as c:
+            c.execute("DELETE FROM services")
+            c.execute("DELETE FROM tenants")
+        migrate(self.db,old.path)
+        self.assertEqual(self.db.tenant(tid)["token"],"secret")
+        self.assertEqual(self.db.services(tid)[0]["price"],500)
+        migrate(self.db,old.path)
+        self.assertEqual(len(self.db.rows("SELECT * FROM tenants")),1)
+        self.assertGreater(self.db.create(555,"New"),tid)
     def test_web_admin(self):
         os.environ["ADMIN_PASSWORD"]="test-secret"
         client=TestClient(create_app(self.db,False))
@@ -131,6 +177,7 @@ class Core(unittest.TestCase):
         self.assertEqual(client.get("/health").status_code,200)
         self.assertEqual(client.get("/",auth=("admin","test-secret")).status_code,200)
         self.assertEqual(client.get(f"/studio/{self.tid}",auth=("admin","test-secret")).status_code,200)
+        self.assertIn("Проверить подключение VK",client.get(f"/studio/{self.tid}",auth=("admin","test-secret")).text)
         self.assertEqual(client.post(f"/studio/{self.tid}/service",auth=("admin","test-secret"),data={"name":"X","price":1,"minutes":30,"csrf_token":"bad"}).status_code,403)
 
 if __name__=="__main__":unittest.main()

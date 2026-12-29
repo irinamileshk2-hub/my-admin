@@ -3,7 +3,7 @@ import os
 from .store import Store
 
 def main():
-    db=Store(os.environ["DB_PATH"])
+    db=Store.runtime()
     group=int(os.getenv("DEMO_GROUP_ID","244643963"))
     if db.rows("SELECT id FROM tenants WHERE group_id=?",(group,)):
         print("DEMO_ALREADY_EXISTS");return

@@ -3,10 +3,10 @@ import os
 import httpx
 from .agent import Model
 from .store import Store
-from .vk import api
+from .vk import api, vk_hint
 
 def main():
-    db=Store(os.environ["DB_PATH"])
+    db=Store.runtime()
     rows=db.rows("SELECT * FROM tenants WHERE group_id=?",(int(os.getenv("DEMO_GROUP_ID","244643963")),))
     if not rows:
         print("DEMO_MISSING");return 1
@@ -23,7 +23,7 @@ def main():
             with httpx.Client() as client: api(client,t,"groups.getLongPollServer",group_id=t["group_id"])
             print("VK_LONG_POLL_PROBE_OK")
         except Exception as exc:
-            print("VK_PROBE_FAILED",type(exc).__name__,str(exc) if isinstance(exc,RuntimeError) else "")
+            print("VK_PROBE_FAILED",vk_hint(exc))
             ok=False
     else:
         print("VK_KEY_NOT_CONFIGURED");ok=False

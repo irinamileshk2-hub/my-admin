@@ -1,6 +1,7 @@
 """VK Long Poll workers and persistent delivery queue, one worker per community."""
 import json
 import logging
+import re
 import threading
 import time
 from datetime import timedelta
@@ -10,12 +11,33 @@ from .store import stamp, utcnow, parse_dt, local_label
 log=logging.getLogger("my-admin")
 VERSION="5.199"
 
+class VKError(RuntimeError):
+    def __init__(self, method, code, message, token=""):
+        self.code=code
+        clean=str(message or "").replace(token,"[скрыто]") if token else str(message or "")
+        clean=re.sub(r"(?i)(?:vk1\.a\.|access_token[=:]\s*)[a-z0-9._-]+","[скрыто]",clean)
+        self.detail=f"VK {method}: код {code} — {clean[:240]}"
+        super().__init__(self.detail)
+
+def vk_hint(exc):
+    if isinstance(exc,VKError):
+        hints={
+            5:"Ключ отклонён. Создайте ключ именно этого сообщества и сохраните его в кабинете.",
+            15:"Нет доступа. Проверьте права ключа на сообщения/управление и включение Long Poll API в группе.",
+            27:"Метод недоступен с данным типом ключа. Проверьте ключ сообщества.",
+            100:"Проверьте ID сообщества, включение Long Poll API и версию API."
+        }
+        return f"{exc.detail}. {hints.get(exc.code,'')}".strip()
+    if isinstance(exc,httpx.HTTPStatusError):return f"VK HTTP {exc.response.status_code}"
+    if isinstance(exc,httpx.TimeoutException):return "VK не ответил вовремя"
+    return f"Ошибка подключения: {type(exc).__name__}"
+
 def api(client,t,method,**params):
     r=client.post("https://api.vk.com/method/"+method,data={**params,"v":VERSION,"access_token":t["token"]},timeout=15)
     r.raise_for_status()
     data=r.json()
     if "error" in data:
-        raise RuntimeError(f"VK {method}: error {data['error'].get('error_code')}")
+        raise VKError(method,data["error"].get("error_code"),data["error"].get("error_msg"),t["token"])
     return data["response"]
 
 def receive(db,t,updates,cursor):
@@ -28,7 +50,7 @@ def receive(db,t,updates,cursor):
             # An outgoing copy of our reply has nonzero random_id. Manual operator reply pauses automation.
             if event["type"]=="message_reply" and msg.get("random_id",0):continue
             key=event.get("event_id") or f"{event['type']}:{peer}:{msg.get('conversation_message_id',msg.get('id'))}"
-            c.execute("INSERT OR IGNORE INTO inbox(tenant_id,event_key,event) VALUES(?,?,?)",(t["id"],key,json.dumps(event)))
+            c.execute("INSERT INTO inbox(tenant_id,event_key,event) VALUES(?,?,?) ON CONFLICT(tenant_id,event_key) DO NOTHING",(t["id"],key,json.dumps(event)))
         c.execute("UPDATE tenants SET cursor=? WHERE id=?",(str(cursor),t["id"]))
 
 def drain_inbox(db,agent,t):
@@ -38,7 +60,7 @@ def drain_inbox(db,agent,t):
         if event["type"]=="message_reply":
             with db.tx(True) as c:
                 if not c.execute("SELECT 1 FROM outbox WHERE tenant_id=? AND peer=? AND body=? ORDER BY id DESC LIMIT 1",(t["id"],peer,msg.get("text",""))).fetchone():
-                    c.execute("INSERT OR IGNORE INTO handoff VALUES(?,?)",(t["id"],peer))
+                    c.execute("INSERT INTO handoff VALUES(?,?) ON CONFLICT(tenant_id,peer) DO NOTHING",(t["id"],peer))
         elif msg.get("from_id")==peer:
             agent.process(t["id"],peer,msg.get("text") or "Сообщение без текста",row["event_key"],msg.get("payload"),True)
         with db.tx(True) as c:
@@ -56,7 +78,7 @@ def drain_outbox(db,client,t):
         if row["keyboard"]:params["keyboard"]=row["keyboard"]
         try:api(client,t,"messages.send",**params)
         except Exception as exc:
-            log.warning("Delivery tenant=%s id=%s failed: %s",t["id"],row["id"],type(exc).__name__)
+            log.warning("Delivery tenant=%s id=%s failed: %s",t["id"],row["id"],vk_hint(exc))
             with db.tx(True) as c:
                 c.execute("UPDATE outbox SET attempts=attempts+1,retry_at=? WHERE id=?",
                     (stamp(utcnow()+timedelta(seconds=min(300,5*2**min(row["attempts"],6)))),row["id"]))
@@ -94,10 +116,12 @@ class Workers:
 
     def worker(self,tid):
         with httpx.Client(timeout=30) as client:
-            server=None
+            server=None; previous_token=None
             while not self.stop.is_set():
                 t=self.db.tenant(tid)
                 if not t["enabled"] or not t["token"]:return
+                if previous_token!=t["token"]:
+                    server=None; previous_token=t["token"]
                 try:
                     drain_inbox(self.db,self.agent,t)
                     reminders(self.db,t)
@@ -120,6 +144,28 @@ class Workers:
                         receive(self.db,t,data.get("updates",[]),data["ts"]);server["ts"]=data["ts"]
                         self.status[tid]="Подключён"
                 except Exception as exc:
-                    self.status[tid]=f"Ошибка подключения: {type(exc).__name__}"
-                    log.warning("Tenant %s worker: %s",tid,str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)
+                    self.status[tid]=vk_hint(exc)
+                    log.warning("Tenant %s worker: %s",tid,self.status[tid])
                     server=None;self.stop.wait(5)
+
+def diagnose(t, configure=False):
+    if not t["token"]:return ["Ключ VK ещё не введён"]
+    result=[]
+    with httpx.Client() as client:
+        try:
+            perms=api(client,t,"groups.getTokenPermissions")
+            result.append("Ключ принят VK; разрешения: "+", ".join(str(p.get("name","")) for p in perms.get("permissions",[])))
+        except Exception as exc:result.append(vk_hint(exc))
+        if configure:
+            try:
+                settings=api(client,t,"groups.getLongPollSettings",group_id=t["group_id"])
+                events={k:int(v) for k,v in settings.get("events",{}).items() if isinstance(v,(bool,int))}
+                events.update(message_new=1,message_reply=1)
+                api(client,t,"groups.setLongPollSettings",group_id=t["group_id"],enabled=1,api_version=VERSION,**events)
+                result.append("Long Poll включён, события сообщений настроены")
+            except Exception as exc:result.append(vk_hint(exc))
+        try:
+            api(client,t,"groups.getLongPollServer",group_id=t["group_id"])
+            result.append("Long Poll доступен (проверка успешна)")
+        except Exception as exc:result.append(vk_hint(exc))
+    return result
