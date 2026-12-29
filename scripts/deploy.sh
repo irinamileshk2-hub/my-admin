@@ -26,5 +26,6 @@ if [ -n "${1:-}" ]; then
 fi
 docker compose up -d --wait --wait-timeout 120 app
 docker compose exec -T app python -m app.probe || echo EXTERNAL_PROBE_REQUIRES_ATTENTION
+docker compose exec -T app python -m app.reporter || echo PILOT_REPORT_REQUIRES_ATTENTION
 docker compose ps
 echo MY_ADMIN_INSTALL_OK

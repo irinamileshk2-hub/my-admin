@@ -123,3 +123,21 @@ def run(db,workers):
         except httpx.HTTPStatusError as exc:log.warning("GITHUB_PILOT_DIALOGUE_FAILED HTTP %s",exc.response.status_code)
         except Exception as exc:log.warning("GITHUB_PILOT_DIALOGUE_FAILED %s",type(exc).__name__)
         workers.stop.wait(30 if previous is not None else 60)
+
+def main():
+    from .store import Store
+    token=os.getenv("GITHUB_REPORTER_TOKEN","")
+    if not token:
+        print("GITHUB_PILOT_DIALOGUE_TOKEN_MISSING");return 1
+    try:
+        report=pilot_snapshot(Store.runtime())
+        publish(report,token,PILOT_ISSUE)
+        print("GITHUB_PILOT_DIALOGUE_PUBLISHED",len(report.get("turns",[])))
+        return 0
+    except httpx.HTTPStatusError as exc:
+        print("GITHUB_PILOT_DIALOGUE_FAILED HTTP",exc.response.status_code)
+    except Exception as exc:
+        print("GITHUB_PILOT_DIALOGUE_FAILED",type(exc).__name__)
+    return 1
+
+if __name__=="__main__":raise SystemExit(main())

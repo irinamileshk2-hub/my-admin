@@ -155,6 +155,38 @@ class Core(unittest.TestCase):
         reminders(self.db,t,now=start-timedelta(hours=24))
         self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'")),1)
 
+    def test_demo_role_switch_persists_without_model_or_second_account(self):
+        tid=self.db.create(244643963,"Demo",owner_id=999,hours=self.hours)
+        model=Mock(return_value=Decision(kind="answer",answer="Готово"))
+        a=Agent(self.db,model)
+        a.process(tid,999,"/мастер","switch",from_owner=True)
+        self.assertEqual(model.call_count,0)
+        Agent(self.db,model).process(tid,999,"Какое расписание?","master",from_owner=True)
+        self.assertTrue(model.call_args.args[1]["verified_owner"])
+        a.process(tid,999,"/клиент","back",from_owner=True)
+        a.process(tid,999,"Сколько стоит?","client",from_owner=True)
+        self.assertFalse(model.call_args.args[1]["verified_owner"])
+        a.process(tid,444,"/мастер","other",from_owner=True)
+        self.assertFalse(model.call_args.args[1]["verified_owner"])
+        self.assertEqual(len(self.db.rows("SELECT * FROM demo_modes")),1)
+
+    def test_move_existing_booking_with_local_context_without_service_id(self):
+        self.assertTrue(self.book(peer=1)[1])
+        new_start=self.day+"T14:00+07:00"
+        model=Mock(return_value=Decision(kind="move",start=new_start))
+        a=Agent(self.db,model)
+        a.process(self.tid,1,"Перенесите на 14:00","move")
+        ctx=model.call_args.args[1]
+        self.assertIn("T10:00:00+07:00",ctx["my_bookings"][0]["start"])
+        self.assertTrue(self.active())
+        row=self.db.rows("SELECT nonce FROM pending WHERE peer=1")[0]
+        a.process(self.tid,1,"Подтвердить","confirm",{"confirm":row["nonce"]})
+        active=self.active()
+        self.assertEqual(len(active),1)
+        from app.store import parse_dt
+        self.assertEqual(parse_dt(active[0]["start"]).astimezone(ZoneInfo("Asia/Krasnoyarsk")).hour,14)
+        self.assertEqual(active[0]["service_name"],"Маникюр")
+
     def test_provider_failure(self):
         a=Agent(self.db,Mock(side_effect=TimeoutError()))
         a.process(self.tid,1,"Привет","1")

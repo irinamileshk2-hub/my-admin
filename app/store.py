@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS outbox (
  dedup TEXT UNIQUE, sent INTEGER NOT NULL DEFAULT 0,
  attempts INTEGER NOT NULL DEFAULT 0, retry_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS demo_modes (
+ tenant_id INTEGER NOT NULL REFERENCES tenants(id), peer INTEGER NOT NULL,
+ owner_mode INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(tenant_id,peer)
+);
 CREATE TABLE IF NOT EXISTS pilot_trace (
  tenant_id INTEGER NOT NULL REFERENCES tenants(id), event_key TEXT NOT NULL,
  peer INTEGER NOT NULL, context TEXT NOT NULL, decision TEXT, error TEXT,
