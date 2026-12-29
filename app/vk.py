@@ -1,4 +1,5 @@
 """VK Long Poll workers and persistent delivery queue, one worker per community."""
+import hashlib
 import json
 import logging
 import os
@@ -8,7 +9,7 @@ import time
 from datetime import timedelta
 import httpx
 from .store import stamp, utcnow, parse_dt, local_label
-from .agent import master_notice
+from .agent import master_notice, WorkDeferred
 
 log=logging.getLogger("my-admin")
 VERSION="5.199"
@@ -42,50 +43,113 @@ def api(client,t,method,**params):
         raise VKError(method,data["error"].get("error_code"),data["error"].get("error_msg"),t["token"])
     return data["response"]
 
-def receive(db,t,updates,cursor):
+def receive(db,t,updates,cursor,gap=False):
+    """Durably record the batch and cursor together. Ignore responses from a rotated key."""
+    if not isinstance(updates,list) or cursor is None:raise ValueError("Invalid Long Poll response")
     with db.tx(True) as c:
+        current=c.execute("SELECT token,enabled FROM tenants WHERE id=?",(t["id"],)).fetchone()
+        if not current or not current["enabled"] or current["token"]!=t["token"]:return False
         for event in updates:
-            if event.get("type") not in ("message_new","message_reply"): continue
-            msg=event.get("object",{}).get("message",event.get("object",{}))
-            peer=msg.get("peer_id")
-            if not isinstance(peer,int) or peer<=0 or peer>=2000000000:continue
-            # An outgoing copy of our reply has nonzero random_id. Manual operator reply pauses automation.
+            if not isinstance(event,dict) or event.get("type") not in ("message_new","message_reply"):continue
+            obj=event.get("object")
+            msg=obj.get("message",obj) if isinstance(obj,dict) else None
+            peer=msg.get("peer_id") if isinstance(msg,dict) else None
+            if not isinstance(peer,int) or peer<=0 or peer>=2000000000:
+                # Unsupported chats are ignored; malformed personal events are flagged.
+                if peer is None:
+                    gap=True
+                    log.warning("Malformed VK message event tenant=%s",t["id"])
+                continue
             if event["type"]=="message_reply" and msg.get("random_id",0):continue
-            key=event.get("event_id") or f"{event['type']}:{peer}:{msg.get('conversation_message_id',msg.get('id'))}"
-            c.execute("INSERT INTO inbox(tenant_id,event_key,event) VALUES(?,?,?) ON CONFLICT(tenant_id,event_key) DO NOTHING",(t["id"],key,json.dumps(event)))
-        c.execute("UPDATE tenants SET cursor=? WHERE id=?",(str(cursor),t["id"]))
+            mid=msg.get("conversation_message_id") or msg.get("id")
+            raw=json.dumps(event)
+            key=event.get("event_id") or (f"{event['type']}:{peer}:{mid}" if mid else hashlib.sha256(raw.encode()).hexdigest())
+            c.execute("INSERT INTO inbox(tenant_id,event_key,event,received) VALUES(?,?,?,?) ON CONFLICT(tenant_id,event_key) DO NOTHING",(t["id"],str(key),raw,stamp(utcnow())))
+        c.execute("UPDATE tenants SET cursor=?,poll_gap_at=CASE WHEN ?=1 THEN ? ELSE poll_gap_at END WHERE id=?",
+                  (str(cursor),int(gap),stamp(utcnow()),t["id"]))
+    return True
 
-def drain_inbox(db,agent,t):
-    for row in db.rows("SELECT * FROM inbox WHERE tenant_id=? AND done=0 ORDER BY id LIMIT 50",(t["id"],)):
-        event=json.loads(row["event"])
-        msg=event["object"].get("message",event["object"]); peer=msg["peer_id"]
-        if event["type"]=="message_reply":
+def inbox_failure(db,t,row,exc,peer):
+    # Technical details stay bounded and do not include arbitrary payloads.
+    attempts=row["attempts"]+1
+    reason=type(exc).__name__
+    with db.tx(True) as c:
+        c.execute("UPDATE inbox SET attempts=?,retry_at=?,last_error=?,done=? WHERE id=?",
+                  (attempts,stamp(utcnow()+timedelta(seconds=2**attempts)),reason,2 if attempts>=3 else 0,row["id"]))
+        if attempts>=3:
+            if isinstance(peer,int) and 0<peer<2000000000:
+                c.execute("""INSERT INTO attention(tenant_id,peer,reason,opened) VALUES(?,?,?,?)
+                  ON CONFLICT(tenant_id,peer) DO UPDATE SET reason=excluded.reason,opened=excluded.opened""",
+                  (t["id"],peer,"Не удалось обработать входящее сообщение",stamp(utcnow())))
+                c.execute("INSERT INTO handoff VALUES(?,?) ON CONFLICT(tenant_id,peer) DO NOTHING",(t["id"],peer))
+                db.enqueue(c,t["id"],t["owner_id"],master_notice(t,peer,"Не удалось обработать сообщение. Проверьте диалог в VK."),
+                           dedup=f'inbox-error:{t["id"]}:{row["id"]}')
+            log.error("Inbox quarantined tenant=%s id=%s error=%s",t["id"],row["id"],reason)
+    return attempts>=3
+
+def drain_inbox(db,agent,t,limit=50):
+    # One consumer per studio. Do not overtake an earlier event while it is retrying.
+    for row in db.rows("SELECT * FROM inbox WHERE tenant_id=? AND done=0 ORDER BY id LIMIT ?",(t["id"],limit)):
+        if row["retry_at"]>stamp(utcnow()):break
+        current=db.tenant(t["id"])
+        if not current["enabled"]:break
+        peer=None
+        try:
+            event=json.loads(row["event"])
+            msg=event["object"].get("message",event["object"]);peer=msg["peer_id"]
+            if event["type"]=="message_reply":
+                with db.tx(True) as c:
+                    if not c.execute("SELECT 1 FROM outbox WHERE tenant_id=? AND peer=? AND body=? ORDER BY id DESC LIMIT 1",(t["id"],peer,msg.get("text",""))).fetchone():
+                        c.execute("INSERT INTO handoff VALUES(?,?) ON CONFLICT(tenant_id,peer) DO NOTHING",(t["id"],peer))
+                        c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(t["id"],peer))
+                        db.record(c,t["id"],peer,"manual",str(msg.get("text") or "Сообщение без текста"))
+                    c.execute("UPDATE inbox SET done=1,last_error=NULL WHERE id=?",(row["id"],))
+                continue
+            elif msg.get("from_id")==peer:
+                agent.process(t["id"],peer,msg.get("text") or "Сообщение без текста",row["event_key"],msg.get("payload"),True)
             with db.tx(True) as c:
-                if not c.execute("SELECT 1 FROM outbox WHERE tenant_id=? AND peer=? AND body=? ORDER BY id DESC LIMIT 1",(t["id"],peer,msg.get("text",""))).fetchone():
-                    c.execute("INSERT INTO handoff VALUES(?,?) ON CONFLICT(tenant_id,peer) DO NOTHING",(t["id"],peer))
-        elif msg.get("from_id")==peer:
-            agent.process(t["id"],peer,msg.get("text") or "Сообщение без текста",row["event_key"],msg.get("payload"),True)
-        with db.tx(True) as c:
-            c.execute("UPDATE inbox SET done=1 WHERE id=?",(row["id"],))
+                c.execute("UPDATE inbox SET done=1,last_error=NULL WHERE id=?",(row["id"],))
+        except WorkDeferred:
+            break
+        except Exception as exc:
+            # A crash after the atomic booking/response transaction can precede
+            # marking the inbox row complete. The dedup marker proves completion.
+            if db.rows("SELECT 1 FROM outbox WHERE dedup=?",(f'reply:{t["id"]}:{row["event_key"]}',)):
+                with db.tx(True) as c:c.execute("UPDATE inbox SET done=1,last_error=NULL WHERE id=?",(row["id"],))
+                continue
+            if not inbox_failure(db,current,row,exc,peer):break
+
+def skip_delivery(db,row):
+    with db.tx(True) as c:c.execute("UPDATE outbox SET sent=2,last_error=NULL WHERE id=?",(row["id"],))
 
 def drain_outbox(db,client,t):
-    for row in db.rows("SELECT * FROM outbox WHERE tenant_id=? AND sent=0 AND retry_at<=? ORDER BY id LIMIT 30",
-                        (t["id"],stamp(utcnow()))):
+    # Do not overtake an earlier unsent reply for the same recipient; other peers can proceed.
+    for row in db.rows("""SELECT * FROM outbox o WHERE tenant_id=? AND sent=0 AND retry_at<=?
+                        AND NOT EXISTS (SELECT 1 FROM outbox p WHERE p.tenant_id=o.tenant_id
+                            AND p.peer=o.peer AND p.sent=0 AND p.id<o.id)
+                        ORDER BY id LIMIT 30""",(t["id"],stamp(utcnow()))):
+        current=db.tenant(t["id"])
+        if not current["enabled"] or current["token"]!=t["token"]:return
+        if not db.rows("SELECT 1 FROM outbox WHERE id=? AND sent=0",(row["id"],)):continue
         if row["dedup"] and row["dedup"].startswith("remind:"):
             booking_id=int(row["dedup"].rsplit(":",1)[-1])
             if not db.rows("SELECT 1 FROM appointments WHERE tenant_id=? AND id=? AND active=1 AND start>?",(t["id"],booking_id,stamp(utcnow()))):
-                with db.tx(True) as c:c.execute("UPDATE outbox SET sent=1 WHERE id=?",(row["id"],))
-                continue
+                skip_delivery(db,row);continue
+        if row["dedup"] and row["dedup"].startswith("morning:"):
+            from zoneinfo import ZoneInfo
+            if row["dedup"].rsplit(":",1)[-1]!=utcnow().astimezone(ZoneInfo(current["timezone"])).date().isoformat():
+                skip_delivery(db,row);continue
         params={"peer_id":row["peer"],"message":row["body"],"random_id":row["random_id"]}
         if row["keyboard"]:params["keyboard"]=row["keyboard"]
-        try:api(client,t,"messages.send",**params)
+        try:api(client,current,"messages.send",**params)
         except Exception as exc:
-            log.warning("Delivery tenant=%s id=%s failed: %s",t["id"],row["id"],vk_hint(exc))
+            error=vk_hint(exc)
+            log.warning("Delivery tenant=%s id=%s failed: %s",t["id"],row["id"],error)
             with db.tx(True) as c:
-                c.execute("UPDATE outbox SET attempts=attempts+1,retry_at=? WHERE id=?",
-                    (stamp(utcnow()+timedelta(seconds=min(300,5*2**min(row["attempts"],6)))),row["id"]))
+                c.execute("UPDATE outbox SET attempts=attempts+1,retry_at=?,last_error=? WHERE id=?",
+                    (stamp(utcnow()+timedelta(seconds=min(300,5*2**min(row["attempts"],6)))),error,row["id"]))
         else:
-            with db.tx(True) as c:c.execute("UPDATE outbox SET sent=1 WHERE id=?",(row["id"],))
+            with db.tx(True) as c:c.execute("UPDATE outbox SET sent=1,last_error=NULL WHERE id=?",(row["id"],))
 
 def reminders(db,t,now=None):
     from zoneinfo import ZoneInfo
@@ -109,52 +173,102 @@ def reminders(db,t,now=None):
                        dedup=f'morning:{t["id"]}:{local.date()}')
 
 class Workers:
+    """A single app instance, three independent loops per active community."""
     def __init__(self,db,agent):
         self.db,self.agent=db,agent
-        self.stop=threading.Event();self.threads={};self.status={}
+        self.stop=threading.Event();self.threads={};self.status={};self.last_poll={}
+        self.lane_errors={};self.supervisor_error=None
 
     def supervise(self):
         while not self.stop.is_set():
-            for t in self.db.rows("SELECT id FROM tenants WHERE enabled=1 AND token!=''"):
-                tid=t["id"]
-                if tid not in self.threads or not self.threads[tid].is_alive():
-                    th=threading.Thread(target=self.worker,args=(tid,),daemon=True)
-                    self.threads[tid]=th;th.start()
+            try:
+                self.supervise_once()
+                self.supervisor_error=None
+            except Exception as exc:
+                self.supervisor_error=type(exc).__name__
+                log.warning("VK supervisor retry: %s",self.supervisor_error)
             self.stop.wait(3)
 
-    def worker(self,tid):
+    def supervise_once(self):
+        active={t["id"] for t in self.db.rows("SELECT id FROM tenants WHERE enabled=1 AND token!=''")}
+        for (tid,lane),th in list(self.threads.items()):
+            if not th.is_alive():
+                del self.threads[tid,lane]
+                if tid not in active:self.lane_errors.pop((tid,lane),None)
+        for tid in list(self.status):
+            if tid not in active:self.status.pop(tid,None);self.last_poll.pop(tid,None)
+        for tid in active:
+            for lane,fn in (("poll",self.poll),("process",self.process),("deliver",self.deliver)):
+                if (tid,lane) not in self.threads:
+                    th=threading.Thread(target=fn,args=(tid,),daemon=True,name=f"vk-{tid}-{lane}")
+                    self.threads[tid,lane]=th;th.start()
+
+    def active(self,tid):
+        t=self.db.tenant(tid)
+        return t if t["enabled"] and t["token"] else None
+
+    def connection_status(self,tid):
+        status=self.status.get(tid,"Ожидание подключения")
+        if status=="Подключён" and time.monotonic()-self.last_poll.get(tid,0)>45:
+            return "Нет свежего ответа VK"
+        return status
+
+    def poll(self,tid):
         with httpx.Client(timeout=30) as client:
-            server=None; previous_token=None
+            server=None;previous_token=None
             while not self.stop.is_set():
-                t=self.db.tenant(tid)
-                if not t["enabled"] or not t["token"]:return
-                if previous_token!=t["token"]:
-                    server=None; previous_token=t["token"]
                 try:
-                    drain_inbox(self.db,self.agent,t)
-                    reminders(self.db,t)
-                    drain_outbox(self.db,client,t)
+                    t=self.active(tid)
+                    if not t:return
+                    if previous_token!=t["token"]:
+                        server=None;previous_token=t["token"]
                     if server is None:
                         server=api(client,t,"groups.getLongPollServer",group_id=t["group_id"])
-                        # Resume from persisted cursor where VK permits it.
                         server["ts"]=t["cursor"] or server["ts"]
                     response=client.get(server["server"],params={"act":"a_check","key":server["key"],"ts":server["ts"],"wait":5},timeout=12)
                     response.raise_for_status();data=response.json()
                     if data.get("failed")==1:
-                        log.warning("VK cursor expired for tenant %s; some events may be missing",tid)
-                        receive(self.db,t,[],data["ts"]);server["ts"]=data["ts"]
+                        log.warning("VK cursor expired tenant=%s; review missed conversations",tid)
+                        if receive(self.db,t,[],data["ts"],gap=True):server["ts"]=data["ts"]
+                        else:server=None
                     elif data.get("failed"):
-                        # VK failed=3 loses cursor; reconnect with fresh cursor.
                         if data["failed"]==3:
-                            with self.db.tx(True) as c:c.execute("UPDATE tenants SET cursor=NULL WHERE id=?",(tid,))
+                            with self.db.tx(True) as c:
+                                c.execute("UPDATE tenants SET cursor=NULL,poll_gap_at=? WHERE id=? AND token=? AND enabled=1",(stamp(utcnow()),tid,t["token"]))
                         server=None
                     else:
-                        receive(self.db,t,data.get("updates",[]),data["ts"]);server["ts"]=data["ts"]
-                        self.status[tid]="Подключён"
+                        if receive(self.db,t,data.get("updates",[]),data["ts"]):
+                            server["ts"]=data["ts"];self.status[tid]="Подключён";self.last_poll[tid]=time.monotonic()
+                        else:server=None
                 except Exception as exc:
                     self.status[tid]=vk_hint(exc)
-                    log.warning("Tenant %s worker: %s",tid,self.status[tid])
+                    log.warning("Tenant %s poll: %s",tid,self.status[tid])
                     server=None;self.stop.wait(5)
+
+    def process(self,tid):
+        self.loop(tid,"process",lambda t:drain_inbox(self.db,self.agent,t,limit=10),1)
+
+    def deliver(self,tid):
+        with httpx.Client(timeout=15) as client:
+            last_reminder=0
+            def work(t):
+                nonlocal last_reminder
+                if time.monotonic()-last_reminder>=30:
+                    reminders(self.db,t);last_reminder=time.monotonic()
+                drain_outbox(self.db,client,t)
+            self.loop(tid,"deliver",work,1)
+
+    def loop(self,tid,lane,fn,interval):
+        while not self.stop.is_set():
+            try:
+                t=self.active(tid)
+                if not t:return
+                fn(t);self.lane_errors.pop((tid,lane),None)
+                self.stop.wait(interval)
+            except Exception as exc:
+                self.lane_errors[tid,lane]=type(exc).__name__
+                log.warning("Tenant %s %s retry: %s",tid,lane,type(exc).__name__)
+                self.stop.wait(5)
 
 def diagnose(t, configure=False):
     if not t["token"]:return ["Ключ VK ещё не введён"]

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS tenants (
  id INTEGER PRIMARY KEY, group_id INTEGER UNIQUE NOT NULL, name TEXT NOT NULL,
  token TEXT NOT NULL DEFAULT '', owner_id INTEGER NOT NULL DEFAULT 0,
  timezone TEXT NOT NULL, hours TEXT NOT NULL, faq TEXT NOT NULL DEFAULT '',
- enabled INTEGER NOT NULL DEFAULT 1, cursor TEXT
+ enabled INTEGER NOT NULL DEFAULT 1, cursor TEXT, poll_gap_at TEXT
 );
 CREATE TABLE IF NOT EXISTS onboarding (
  id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('pilot','test')),
@@ -54,13 +54,15 @@ CREATE TABLE IF NOT EXISTS attention (
 );
 CREATE TABLE IF NOT EXISTS inbox (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, event_key TEXT NOT NULL,
- event TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, UNIQUE(tenant_id,event_key)
+ event TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0, retry_at TEXT NOT NULL DEFAULT '', last_error TEXT, received TEXT,
+ UNIQUE(tenant_id,event_key)
 );
 CREATE TABLE IF NOT EXISTS outbox (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, peer INTEGER NOT NULL,
  body TEXT NOT NULL, keyboard TEXT, random_id INTEGER NOT NULL,
  dedup TEXT UNIQUE, sent INTEGER NOT NULL DEFAULT 0,
- attempts INTEGER NOT NULL DEFAULT 0, retry_at TEXT NOT NULL DEFAULT ''
+ attempts INTEGER NOT NULL DEFAULT 0, retry_at TEXT NOT NULL DEFAULT '', last_error TEXT, queued TEXT
 );
 CREATE TABLE IF NOT EXISTS demo_modes (
  tenant_id INTEGER NOT NULL REFERENCES tenants(id), peer INTEGER NOT NULL,
@@ -76,6 +78,21 @@ CREATE TABLE IF NOT EXISTS metrics (
  model TEXT, input INTEGER, output INTEGER, elapsed REAL, error TEXT
 );
 """
+
+# Additive migrations keep the previous release compatible with existing data.
+ADDITIONS={
+    "appointments":{"created":"TEXT"},
+    "tenants":{"poll_gap_at":"TEXT"},
+    "inbox":{"attempts":"INTEGER NOT NULL DEFAULT 0","retry_at":"TEXT NOT NULL DEFAULT ''","last_error":"TEXT","received":"TEXT"},
+    "outbox":{"last_error":"TEXT","queued":"TEXT"},
+}
+QUEUE_INDEXES=(
+    "CREATE INDEX IF NOT EXISTS inbox_pending ON inbox(tenant_id,done,id)",
+    "CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(tenant_id,sent,id)",
+    "CREATE INDEX IF NOT EXISTS outbox_peer ON outbox(tenant_id,peer,sent,id)",
+    "CREATE INDEX IF NOT EXISTS history_peer ON history(tenant_id,peer,id)",
+    "CREATE INDEX IF NOT EXISTS metrics_tenant ON metrics(tenant_id,id)",
+)
 
 def utcnow():
     return datetime.now(timezone.utc)
@@ -94,7 +111,7 @@ class PGConnection:
         import psycopg
         from psycopg.rows import dict_row
         from psycopg import sql
-        self.conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True, connect_timeout=10)
+        self.conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True, connect_timeout=10, options="-c statement_timeout=15000 -c lock_timeout=10000")
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
 
     def execute(self, statement, args=()):
@@ -119,14 +136,20 @@ class Store:
             with self.tx(True) as c:
                 for statement in ddl.split(";"):
                     if statement.strip(): c.execute(statement)
-                c.execute("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS created TEXT")
+                for table,columns in ADDITIONS.items():
+                    for col,definition in columns.items():
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {definition.replace('INTEGER','BIGINT')}")
+                for statement in QUEUE_INDEXES:c.execute(statement)
         else:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             with closing(self.connect()) as c:
                 c.execute("PRAGMA journal_mode=WAL")
                 c.executescript(SCHEMA)
-                if "created" not in {r["name"] for r in c.execute("PRAGMA table_info(appointments)")}:
-                    c.execute("ALTER TABLE appointments ADD COLUMN created TEXT")
+                for table,columns in ADDITIONS.items():
+                    present={r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+                    for col,definition in columns.items():
+                        if col not in present:c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+                for statement in QUEUE_INDEXES:c.execute(statement)
 
     @classmethod
     def runtime(cls):
@@ -290,9 +313,9 @@ class Store:
 
     def enqueue(self,c,tid,peer,body,keyboard=None,dedup=None):
         if not peer: return
-        c.execute("""INSERT INTO outbox(tenant_id,peer,body,keyboard,random_id,dedup)
-            VALUES(?,?,?,?,?,?) ON CONFLICT(dedup) DO NOTHING""",(tid,peer,body,json.dumps(keyboard,ensure_ascii=False) if keyboard else None,
-                                     secrets.randbelow(2**31-1)+1,dedup))
+        c.execute("""INSERT INTO outbox(tenant_id,peer,body,keyboard,random_id,dedup,queued)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(dedup) DO NOTHING""",(tid,peer,body,json.dumps(keyboard,ensure_ascii=False) if keyboard else None,
+                                     secrets.randbelow(2**31-1)+1,dedup,stamp(utcnow())))
 
     def record(self,c,tid,peer,role,content):
         c.execute("INSERT INTO history(tenant_id,peer,role,content) VALUES(?,?,?,?)",(tid,peer,role,content))

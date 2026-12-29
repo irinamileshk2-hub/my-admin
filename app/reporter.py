@@ -33,11 +33,20 @@ def snapshot(db,workers=None):
                        "input":row["input"],"output":row["output"]})
     vk=[]
     if workers:
-        for status in list(workers.status.values()):
+        for tid in list(workers.status):
+            status=workers.connection_status(tid) if hasattr(workers,"connection_status") else workers.status[tid]
             match=re.search(r"VK .*?код (\d+)",status)
             vk.append("connected" if status=="Подключён" else f"VK code {match.group(1)}" if match else "not connected")
     return {"vk":vk,"calls":db.rows("SELECT count(*) n FROM metrics")[0]["n"],"recent_ai":recent,
             "inbox_pending":db.rows("SELECT count(*) n FROM inbox WHERE done=0")[0]["n"],
+            "inbox_failed":db.rows("SELECT count(*) n FROM inbox WHERE done=2")[0]["n"],
+            "vk_gap_unreviewed":db.rows("SELECT count(*) n FROM tenants WHERE poll_gap_at IS NOT NULL")[0]["n"],
+            "outbox_retrying":db.rows("SELECT count(*) n FROM outbox WHERE sent=0 AND attempts>0")[0]["n"],
+            "outbox_skipped":db.rows("SELECT count(*) n FROM outbox WHERE sent=2")[0]["n"],
+            "worker_errors":len(getattr(workers,"lane_errors",{})) if workers else 0,
+            "supervisor_error":bool(getattr(workers,"supervisor_error",None)),
+            "oldest_pending_inbox":db.rows("SELECT min(received) oldest FROM inbox WHERE done=0")[0]["oldest"],
+            "oldest_pending_outbox":db.rows("SELECT min(queued) oldest FROM outbox WHERE sent=0")[0]["oldest"],
             "messages_sent":db.rows("SELECT count(*) n FROM outbox WHERE sent=1")[0]["n"],
             "outbox_pending":db.rows("SELECT count(*) n FROM outbox WHERE sent=0")[0]["n"]}
 
@@ -56,11 +65,11 @@ def pilot_snapshot(db):
             if event.get("type")!="message_new" or msg.get("from_id")!=peer or msg.get("peer_id")!=peer:continue
         except (TypeError,ValueError,KeyError,AttributeError):continue
         entry={"at_unix":msg.get("date"),"incoming":str(msg.get("text") or "")[:4000],
-               "button_pressed":bool(msg.get("payload")),"processed":bool(row["done"])}
+               "button_pressed":bool(msg.get("payload")),"processed":row["done"]==1,"processing_failed":row["done"] in (2,3)}
         key=row["event_key"]
         sent=db.rows("SELECT body,sent,attempts,keyboard FROM outbox WHERE tenant_id=? AND peer=? AND dedup IN (?,?) ORDER BY id",
                      (tid,peer,f"reply:{tid}:{key}",f"owner:{tid}:{key}"))
-        entry["outgoing"]=[{"text":r["body"][:4000],"sent":bool(r["sent"]),"attempts":r["attempts"],"has_button":bool(r["keyboard"])} for r in sent]
+        entry["outgoing"]=[{"text":r["body"][:4000],"sent":r["sent"]==1,"skipped":r["sent"]==2,"attempts":r["attempts"],"has_button":bool(r["keyboard"])} for r in sent]
         traces=db.rows("SELECT context,decision,error FROM pilot_trace WHERE tenant_id=? AND peer=? AND event_key=?",(tid,peer,key))
         if traces:
             trace=traces[0]
@@ -107,12 +116,12 @@ def publish(report,token,issue=ISSUE):
 def run(db,workers):
     token=os.getenv("GITHUB_REPORTER_TOKEN","")
     if not token:return
-    previous=None; previous_pilot=None
+    previous=None; previous_pilot=None; last_report=0.0
     while not workers.stop.is_set():
         try:
             report=snapshot(db,workers)
-            if report!=previous:
-                publish(report,token);previous=report
+            if report!=previous or time.monotonic()-last_report>=300:
+                publish(report,token);previous=report;last_report=time.monotonic()
                 log.info("GITHUB_DIAGNOSTICS_PUBLISHED")
         except httpx.HTTPStatusError as exc:log.warning("GITHUB_DIAGNOSTICS_FAILED HTTP %s",exc.response.status_code)
         except Exception as exc:log.warning("GITHUB_DIAGNOSTICS_FAILED %s",type(exc).__name__)

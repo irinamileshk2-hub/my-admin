@@ -422,6 +422,145 @@ class Core(unittest.TestCase):
         self.assertEqual(a.model.call_count,1)
         self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),1)
         self.assertEqual(self.db.tenant(self.tid)["cursor"],"22")
+    def test_stale_poll_cannot_overwrite_new_token_and_gap_visible(self):
+        from app.rotate_vk import rotate
+        t=self.db.tenant(self.tid)
+        rotate(self.db,t["group_id"],"new-token")
+        self.assertFalse(receive(self.db,t,[],"old-cursor"))
+        self.assertIsNone(self.db.tenant(self.tid)["cursor"])
+        t=self.db.tenant(self.tid)
+        self.assertTrue(receive(self.db,t,[],"new-cursor",gap=True))
+        self.assertEqual(self.db.tenant(self.tid)["cursor"],"new-cursor")
+        self.assertIsNotNone(self.db.tenant(self.tid)["poll_gap_at"])
+        from app.reporter import snapshot
+        self.assertEqual(snapshot(self.db)["vk_gap_unreviewed"],1)
+
+    def test_inbox_poison_is_quarantined_other_dialog_continues(self):
+        def event(peer,key):
+            return {"type":"message_new","event_id":key,"object":{"message":{"from_id":peer,"peer_id":peer,"text":"Привет"}}}
+        t=self.db.tenant(self.tid)
+        receive(self.db,t,[event(1,"bad"),event(2,"good")],"10")
+        a=Mock()
+        a.process.side_effect=[RuntimeError("bad"),RuntimeError("bad"),RuntimeError("bad"),None]
+        for i in range(3):
+            drain_inbox(self.db,a,t)
+            if i<2:
+                self.assertEqual(a.process.call_count,i+1)
+                with self.db.tx(True) as c:c.execute("UPDATE inbox SET retry_at='' WHERE event_key='bad'")
+        rows=self.db.rows("SELECT done,attempts FROM inbox ORDER BY id")
+        self.assertEqual(rows,[{"done":2,"attempts":3},{"done":1,"attempts":0}])
+        self.assertEqual(a.process.call_args.args[1],2)
+        self.assertEqual(self.db.rows("SELECT peer FROM attention"),[{"peer":1}])
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),1)
+        self.assertEqual(self.db.rows("SELECT peer FROM handoff"),[{"peer":1}])
+
+    def test_pause_during_model_call_keeps_event_pending(self):
+        t=self.db.tenant(self.tid)
+        event={"type":"message_new","event_id":"pause","object":{"message":{"from_id":1,"peer_id":1,"text":"Привет"}}}
+        receive(self.db,t,[event],"7")
+        def model(tid,ctx):
+            with self.db.tx(True) as c:c.execute("UPDATE tenants SET enabled=0 WHERE id=?",(tid,))
+            return Decision(kind="answer",answer="Здравствуйте")
+        drain_inbox(self.db,Agent(self.db,model),t)
+        self.assertEqual(self.db.rows("SELECT done,attempts FROM inbox"),[{"done":0,"attempts":0}])
+        self.assertEqual(self.db.rows("SELECT * FROM outbox"),[])
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET enabled=1 WHERE id=?",(self.tid,))
+        drain_inbox(self.db,Agent(self.db,Mock(return_value=Decision(kind="answer",answer="Привет"))),t)
+        self.assertEqual(self.db.rows("SELECT done FROM inbox"),[{"done":1}])
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),1)
+
+    def test_outbox_retry_preserves_peer_order_and_random_id(self):
+        t=self.db.tenant(self.tid)
+        with self.db.tx(True) as c:
+            self.db.enqueue(c,self.tid,1,"first")
+            self.db.enqueue(c,self.tid,1,"second")
+            self.db.enqueue(c,self.tid,2,"other")
+        sends=[]
+        def send(client,tenant,method,**p):
+            sends.append(p)
+            if p["message"]=="first" and len([x for x in sends if x["message"]=="first"])==1:raise RuntimeError()
+        with patch("app.vk.api",side_effect=send):
+            drain_outbox(self.db,None,t)
+            self.assertEqual([p["message"] for p in sends],["first","other"])
+            self.assertEqual(self.db.rows("SELECT sent,attempts FROM outbox ORDER BY id"),[{"sent":0,"attempts":1},{"sent":0,"attempts":0},{"sent":1,"attempts":0}])
+            with self.db.tx(True) as c:c.execute("UPDATE outbox SET retry_at='' WHERE sent=0")
+            drain_outbox(self.db,None,t);drain_outbox(self.db,None,t)
+        self.assertEqual([p["message"] for p in sends],["first","other","first","second"])
+        self.assertEqual(sends[0]["random_id"],sends[2]["random_id"])
+
+    def test_model_outage_gate_recovers_and_does_not_bill_skips(self):
+        import httpx
+        from app.agent import Model,ModelError
+        env={"LLM_BASE_URL":"https://api.example.com/v1","LLM_API_KEY":"fake","LLM_MODEL":"fake"}
+        times=[100.]
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            if len(calls)==1:return httpx.Response(402,json={"error":{"message":"balance"}})
+            return httpx.Response(200,json={"choices":[{"message":{"content":'{"kind":"answer","answer":"OK"}'}}]})
+        def client(*args,**kwargs):return real_client(transport=httpx.MockTransport(handler))
+        real_client=httpx.Client
+        with patch.dict(os.environ,env),patch("app.agent.time.monotonic",side_effect=lambda:times[0]),patch("app.agent.httpx.Client",side_effect=client):
+            m=Model(self.db)
+            with self.assertRaisesRegex(ModelError,"402"):m(self.tid,{})
+            with self.assertRaisesRegex(ModelError,"пауза"):m(self.second,{})
+            self.assertEqual(len(calls),1)
+            times[0]=161
+            self.assertEqual(m(self.second,{}).answer,"OK")
+            self.assertEqual(m(self.tid,{}).answer,"OK")
+        self.assertEqual(len(self.db.rows("SELECT * FROM metrics")),3)
+
+    def test_worker_lanes_start_independently_and_supervisor_recovers(self):
+        import threading
+        from app.vk import Workers
+        w=Workers(self.db,Mock())
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET token='fake' WHERE id=?",(self.tid,))
+        ready={name:threading.Event() for name in ("poll","process","deliver")}
+        def lane(name):
+            def run(tid):
+                ready[name].set();w.stop.wait(2)
+            return run
+        w.poll=lane("poll");w.process=lane("process");w.deliver=lane("deliver")
+        try:
+            w.supervise_once()
+            self.assertTrue(all(v.wait(1) for v in ready.values()))
+            self.assertEqual(len(w.threads),3)
+        finally:
+            w.stop.set()
+            for thread in w.threads.values():thread.join(2)
+        w=Workers(self.db,Mock())
+        calls=[]
+        def cycle():
+            calls.append(1)
+            if len(calls)==1:raise RuntimeError("db temporarily down")
+            w.stop.set()
+        w.supervise_once=cycle
+        with patch.object(w.stop,"wait",return_value=False):w.supervise()
+        self.assertEqual(len(calls),2)
+        self.assertIsNone(w.supervisor_error)
+
+    def test_operator_queue_review_is_scoped_and_explicit(self):
+        t=self.db.tenant(self.tid)
+        receive(self.db,t,[],"10",gap=True)
+        with self.db.tx(True) as c:
+            self.db.enqueue(c,self.tid,1,"unsent")
+            self.db.enqueue(c,self.second,1,"other")
+            c.execute("UPDATE outbox SET attempts=1,retry_at=?",(stamp(utcnow()+timedelta(minutes=5)),))
+        row=self.db.rows("SELECT id FROM outbox WHERE tenant_id=?",(self.tid,))[0]
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"secret"}):
+            client=TestClient(create_app(self.db,False));client.auth=("admin","secret")
+            page=client.get(f"/studio/{self.tid}")
+            self.assertIn("Не доставлено сообщение",page.text)
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',page.text)[1]
+            url=f"/studio/{self.tid}/outbox/{row['id']}/review"
+            self.assertEqual(client.post(url,data={"csrf_token":csrf}).status_code,400)
+            self.assertEqual(client.post(url.replace(f"/studio/{self.tid}/",f"/studio/{self.second}/"),data={"csrf_token":csrf,"confirmed":1}).status_code,409)
+            self.assertEqual(client.post(url,data={"csrf_token":csrf,"confirmed":1},follow_redirects=False).status_code,303)
+            gap=self.db.tenant(self.tid)["poll_gap_at"]
+            client.post(f"/studio/{self.tid}/gap-reviewed",data={"csrf_token":csrf,"gap_at":gap})
+        self.assertEqual(self.db.rows("SELECT sent FROM outbox ORDER BY id"),[{"sent":2},{"sent":0}])
+        self.assertIsNone(self.db.tenant(self.tid)["poll_gap_at"])
+
     def test_restart_persistence(self):
         self.book()
         renewed=Store(self.db.path,self.schema or "public")
