@@ -1,6 +1,7 @@
 """VK Long Poll workers and persistent delivery queue, one worker per community."""
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -86,14 +87,20 @@ def drain_outbox(db,client,t):
         else:
             with db.tx(True) as c:c.execute("UPDATE outbox SET sent=1 WHERE id=?",(row["id"],))
 
-def reminders(db,t):
+def reminders(db,t,now=None):
     from zoneinfo import ZoneInfo
-    now=utcnow(); local=now.astimezone(ZoneInfo(t["timezone"]))
+    now=now or utcnow(); local=now.astimezone(ZoneInfo(t["timezone"]))
     with db.tx(True) as c:
         rows=c.execute("SELECT * FROM appointments WHERE tenant_id=? AND active=1 AND start>? ORDER BY start",(t["id"],stamp(now))).fetchall()
         for r in rows:
-            if now+timedelta(minutes=10)<parse_dt(r["start"])<=now+timedelta(hours=24):
-                db.enqueue(c,t["id"],r["peer"],f'Напоминаем о записи: {r["service_name"]}, {local_label(t,parse_dt(r["start"]))}.',
+            start=parse_dt(r["start"])
+            created=parse_dt(r["created"]) if r["created"] else None
+            # One reminder: 24h in advance for early bookings, otherwise 2h.
+            # Late bookings need no immediate duplicate of the confirmation.
+            lead=timedelta(hours=24) if created is None or created<=start-timedelta(hours=24) else timedelta(hours=2)
+            if (created is None or created<=start-lead) and now+timedelta(minutes=10)<start<=now+lead:
+                label="💬 КЛИЕНТ · " if t["group_id"]==int(os.getenv("DEMO_GROUP_ID","244643963")) and r["peer"]==t["owner_id"] else ""
+                db.enqueue(c,t["id"],r["peer"],label+f'Напоминаем о записи: {r["service_name"]}, {local_label(t,start)}.',
                            dedup=f'remind:{t["id"]}:{r["id"]}')
         if local.hour>=8 and t["owner_id"]:
             today=[r for r in rows if parse_dt(r["start"]).astimezone(local.tzinfo).date()==local.date()]

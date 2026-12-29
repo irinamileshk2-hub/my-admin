@@ -80,6 +80,8 @@ def pilot_snapshot(db):
             "timezone":t["timezone"],"faq":t["faq"],"latest_model_context":model_context,
             "test_bookings":db.rows("""SELECT id,service_name,price,start,"end",active FROM appointments
                 WHERE tenant_id=? AND peer=? ORDER BY id DESC LIMIT 30""",(tid,peer)),
+            "test_reminders":db.rows("SELECT body,sent,attempts FROM outbox WHERE tenant_id=? AND peer=? AND dedup LIKE ? ORDER BY id DESC LIMIT 20",
+                                    (tid,peer,f"remind:{tid}:%")),
             "turns":list(reversed(events))}
     # GitHub issue bodies have a finite size. Drop oldest turns first, not new errors.
     def size():return len(json.dumps(report,ensure_ascii=False,indent=2).encode("utf-8"))

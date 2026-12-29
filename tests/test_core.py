@@ -111,6 +111,50 @@ class Core(unittest.TestCase):
         self.assertEqual(model.call_count,2)
         self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup='reply:1:3'")),1)
         self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE peer=999")),1)
+    def test_real_slots_and_suggest_alternatives(self):
+        self.book(peer=1)
+        model=Mock(side_effect=[Decision(kind="slots",service_id=self.sid,day=self.day),
+                                 Decision(kind="book",service_id=self.sid,start=self.start)])
+        a=Agent(self.db,model)
+        a.process(self.tid,2,"Есть время?","slots")
+        a.process(self.tid,2,"В 10","occupied")
+        replies=self.db.rows("SELECT body FROM outbox WHERE peer=2 ORDER BY id")
+        self.assertIn("1800",replies[0]["body"])
+        self.assertNotIn("10:00",replies[0]["body"])
+        self.assertIn("11:30",replies[0]["body"])
+        self.assertIn("Ближайшие свободные варианты",replies[1]["body"])
+        self.assertFalse(self.db.rows("SELECT * FROM pending WHERE peer=2"))
+
+    def test_no_availability_on_closed_day(self):
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET hours=? WHERE id=?",("{}",self.tid))
+        a=Agent(self.db,Mock(return_value=Decision(kind="slots",service_id=self.sid,day=self.day)))
+        a.process(self.tid,2,"Есть время?","closed")
+        text=self.db.rows("SELECT body FROM outbox WHERE peer=2")[0]["body"]
+        self.assertIn("свободного времени",text)
+        self.assertIn("нет",text)
+
+    def test_reminders_not_immediately_after_booking(self):
+        from app.store import parse_dt
+        self.assertTrue(self.book(peer=1)[1])
+        row=self.active()[0];start=parse_dt(row["start"])
+        t=self.db.tenant(self.tid)
+        with self.db.tx(True) as c:c.execute("UPDATE appointments SET created=? WHERE id=?",(stamp(start-timedelta(hours=23)),row["id"]))
+        reminders(self.db,t,now=start-timedelta(hours=23))
+        self.assertFalse(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'"))
+        reminders(self.db,t,now=start-timedelta(hours=2))
+        reminders(self.db,t,now=start-timedelta(hours=1))
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'")),1)
+        # Booking less than 2h before the appointment: no reminder immediately after confirmation.
+        with self.db.tx(True) as c:
+            c.execute("DELETE FROM outbox WHERE dedup LIKE 'remind:%'")
+            c.execute("UPDATE appointments SET created=? WHERE id=?",(stamp(start-timedelta(hours=1)),row["id"]))
+        reminders(self.db,t,now=start-timedelta(minutes=59))
+        self.assertFalse(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'"))
+        # Early booking keeps the 24-hour reminder.
+        with self.db.tx(True) as c:c.execute("UPDATE appointments SET created=? WHERE id=?",(stamp(start-timedelta(days=2)),row["id"]))
+        reminders(self.db,t,now=start-timedelta(hours=24))
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE dedup LIKE 'remind:%'")),1)
+
     def test_provider_failure(self):
         a=Agent(self.db,Mock(side_effect=TimeoutError()))
         a.process(self.tid,1,"Привет","1")

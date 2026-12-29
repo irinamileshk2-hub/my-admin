@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS appointments (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
  peer INTEGER NOT NULL, service_id INTEGER NOT NULL REFERENCES services(id),
  service_name TEXT NOT NULL, price INTEGER NOT NULL,
- start TEXT NOT NULL, "end" TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+ start TEXT NOT NULL, "end" TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created TEXT,
  CHECK(start<"end")
 );
 CREATE INDEX IF NOT EXISTS appt_window ON appointments(tenant_id,start,"end",active);
@@ -108,11 +108,14 @@ class Store:
             with self.tx(True) as c:
                 for statement in ddl.split(";"):
                     if statement.strip(): c.execute(statement)
+                c.execute("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS created TEXT")
         else:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             with closing(self.connect()) as c:
                 c.execute("PRAGMA journal_mode=WAL")
                 c.executescript(SCHEMA)
+                if "created" not in {r["name"] for r in c.execute("PRAGMA table_info(appointments)")}:
+                    c.execute("ALTER TABLE appointments ADD COLUMN created TEXT")
 
     @classmethod
     def runtime(cls):
@@ -237,8 +240,8 @@ class Store:
             if old:
                 c.execute("UPDATE appointments SET active=0 WHERE id=?",(old["id"],))
             price=old["price"] if old else s["price"]
-            c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end")
-                VALUES(?,?,?,?,?,?,?)""",(tid,peer,s["id"],s["name"],price,stamp(start),stamp(end)))
+            c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created)
+                VALUES(?,?,?,?,?,?,?,?)""",(tid,peer,s["id"],s["name"],price,stamp(start),stamp(end),stamp(utcnow())))
             label="Запись перенесена" if old else "Вы записаны"
             return f'{label}: {s["name"]}, {local_label(t,start)}, {price} ₽.',True
         if kind=="cancel":
