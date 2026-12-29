@@ -250,6 +250,39 @@ class Core(unittest.TestCase):
         self.assertEqual(self.db.rows("SELECT '100%' AS value")[0]["value"],"100%")
         self.assertEqual(self.db.rows("SELECT ? AS value WHERE 'abc' LIKE 'a%'",("ok",))[0]["value"],"ok")
 
+    def test_relative_dates_resolved_from_studio_clock_not_booking_date(self):
+        from app.agent import resolve_dates
+        from datetime import datetime
+        now=datetime(2026,12,29,15,0,tzinfo=ZoneInfo("Asia/Krasnoyarsk"))
+        own=[{"id":1,"start":"2026-12-30T16:00:00+07:00"}]
+        wrong=Decision(kind="move",booking_id=1,start="2026-12-31T14:00:00+07:00",date_ref="tomorrow")
+        resolved=resolve_dates(wrong,now,own)
+        self.assertEqual(resolved.start,"2026-12-30T14:00:00+07:00")
+        keep=resolve_dates(wrong.model_copy(update={"date_ref":"booking_day"}),now,own)
+        self.assertEqual(keep.start,"2026-12-30T14:00:00+07:00")
+        blocked=resolve_dates(Decision(kind="block",date_ref="tomorrow",start="2027-01-01T22:00+07:00",end="2027-01-02T01:00+07:00"),now,[])
+        self.assertEqual(blocked.start,"2026-12-30T22:00:00+07:00")
+        self.assertEqual(blocked.end,"2026-12-31T01:00:00+07:00")
+        next_year=resolve_dates(Decision(kind="slots",date_ref="day_after_tomorrow"),now+timedelta(days=1),[])
+        self.assertEqual(next_year.day,"2027-01-01")
+
+    def test_owner_schedule_context_uses_tenant_bookings(self):
+        self.assertTrue(self.book(peer=1)[1])
+        self.assertTrue(self.book(self.second,1,self.sid2)[1])
+        model=Mock(return_value=Decision(kind="schedule"))
+        a=Agent(self.db,model)
+        a.process(self.tid,999,"Какие записи у меня?","schedule",from_owner=True)
+        ctx=model.call_args.args[1]
+        self.assertTrue(ctx["verified_owner"])
+        self.assertEqual(ctx["my_bookings"],[])
+        self.assertEqual(len(ctx["studio_schedule"]),1)
+        self.assertEqual(ctx["studio_schedule"][0]["service_name"],"Маникюр")
+        self.assertIn("T10:00:00+07:00",ctx["studio_schedule"][0]["start"])
+        self.assertIn("10:00",self.db.rows("SELECT body FROM outbox WHERE peer=999")[0]["body"])
+        a.process(self.tid,1,"Чужие записи?","client")
+        self.assertNotIn("studio_schedule",model.call_args.args[1])
+        self.assertNotIn("Ресницы",json.dumps(ctx,ensure_ascii=False))
+
     def test_provider_failure(self):
         a=Agent(self.db,Mock(side_effect=TimeoutError()))
         a.process(self.tid,1,"Привет","1")
