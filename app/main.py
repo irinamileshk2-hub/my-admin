@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .store import Store, validate_hours, utcnow, stamp, parse_dt, local_label
-from .agent import Agent
+from .agent import Agent, dialog_link
 from .vk import Workers, diagnose
 from .reporter import run as run_reporter
 
@@ -65,8 +65,10 @@ def create_app(db=None, start_workers=True):
         srows="".join(f'<tr><td>{e(s["name"])}</td><td>{s["price"]} ₽</td><td>{s["minutes"]} мин.</td></tr>' for s in services)
         bookings=db.rows("SELECT * FROM appointments WHERE tenant_id=? AND active=1 ORDER BY start DESC LIMIT 100",(tid,))
         b_rows="".join(f'<tr><td>{e(local_label(t,parse_dt(b["start"])))}</td><td>{e(b["service_name"])}</td><td>{b["price"]} ₽</td><td>VK {b["peer"]}</td></tr>' for b in bookings)
-        hand=db.rows("SELECT peer FROM handoff WHERE tenant_id=?",(tid,))
-        hrows="".join(f'<form method="post" action="/studio/{tid}/resume">{hidden()}<input type="hidden" name="peer" value="{h["peer"]}">VK {h["peer"]} <button>Возобновить AI</button></form>' for h in hand)
+        hand=db.rows("""SELECT peer,reason FROM attention WHERE tenant_id=?
+            UNION ALL SELECT peer,'Ручное обслуживание' AS reason FROM handoff h
+            WHERE tenant_id=? AND NOT EXISTS(SELECT 1 FROM attention a WHERE a.tenant_id=h.tenant_id AND a.peer=h.peer)""",(tid,tid))
+        hrows="".join(f'<form method="post" action="/studio/{tid}/resume">{hidden()}<input type="hidden" name="peer" value="{h["peer"]}"><a href="{e(dialog_link(t["group_id"],h["peer"]))}">Открыть диалог VK {h["peer"]}</a> · {e(h["reason"])} <button>Обработано / возобновить AI</button></form>' for h in hand)
         days=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]; hours=json.loads(t["hours"])
         hours_html="".join(f'<label>{day}<div class="row"><input type="time" name="start{i}" value="{e(hours.get(str(i),["",""])[0])}"><input type="time" name="end{i}" value="{e(hours.get(str(i),["",""])[1])}"></div></label>' for i,day in enumerate(days))
         stats=db.rows("SELECT count(*) calls,coalesce(sum(input),0) inp,coalesce(sum(output),0) output_tokens,coalesce(sum(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END),0) errors FROM metrics WHERE tenant_id=?",(tid,))[0]
@@ -80,7 +82,7 @@ def create_app(db=None, start_workers=True):
         <div class="grid"><section><h2>Услуги</h2><table>{srows}</table><form method="post" action="/studio/{tid}/service">{hidden()}<label>Название (совпадение обновит цену и длительность)<input name="name" required></label><label>Цена, ₽<input name="price" type="number" min="0" required></label><label>Длительность, мин.<input name="minutes" type="number" min="15" max="720" value="90"></label><button>Сохранить услугу</button></form></section>
         <section><h2>Расписание</h2><form method="post" action="/studio/{tid}/hours">{hidden()}<small>Пустые интервалы — выходные</small>{hours_html}<button>Сохранить</button></form></section></div>
         <section><h2>Подключение VK и база знаний</h2><form method="post" action="/studio/{tid}/settings">{hidden()}<label>Ключ VK (оставьте пустым, чтобы сохранить прежний)<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца<input name="owner_id" type="number" value="{t["owner_id"]}"></label><label>Информация для AI<textarea name="faq">{e(t["faq"])}</textarea></label><label><input style="width:auto" type="checkbox" name="enabled" value="1" {"checked" if t["enabled"] else ""}> Бот включён</label><button>Сохранить</button></form></section>
-        <section><h2>Диалоги, переданные мастеру</h2>{hrows or "Нет"}</section>'''
+        <section><h2>Диалоги, требующие внимания</h2>{hrows or "Нет"}<p><a href="/studio/{tid}/dialogs">Поиск по истории диалогов</a></p></section>'''
         return page(t["name"],body)
     @app.post("/studio/{tid}/service")
     def service(tid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),csrf_token:str=Form(),_=Depends(admin)):
@@ -112,9 +114,21 @@ def create_app(db=None, start_workers=True):
         except ValueError:raise HTTPException(404)
         result=diagnose(t,bool(configure))
         return page("Проверка VK",f'<p><a href="/studio/{tid}">← Назад к студии</a></p><section><h1>Проверка подключения</h1>'+''.join(f'<p>{e(line)}</p>' for line in result)+'</section>')
+    @app.get("/studio/{tid}/dialogs",response_class=HTMLResponse)
+    def dialogs(tid:int,q:str="",peer:int|None=None,_=Depends(admin)):
+        try:t=db.tenant(tid)
+        except ValueError:raise HTTPException(404)
+        if peer is not None:
+            rows=db.rows("SELECT id,peer,role,content FROM history WHERE tenant_id=? AND peer=? ORDER BY id DESC LIMIT 100",(tid,peer))
+        else:rows=db.search_history(tid,q)
+        labels={"user":"Клиент","assistant":"Бот клиенту","owner_user":"Мастер","owner_assistant":"Бот мастеру"}
+        items="".join(f'<section><small>{e(labels.get(r["role"],r["role"]))} · VK {r["peer"]} · # {r["id"]}</small><p style="white-space:pre-wrap">{e(r["content"])}</p><a href="{e(dialog_link(t["group_id"],r["peer"]))}">Открыть VK</a> · <a href="/studio/{tid}/dialogs?peer={r["peer"]}">История диалога</a></section>' for r in rows)
+        return page("Диалоги",f'<p><a href="/studio/{tid}">← Назад к студии</a></p><h1>Диалоги</h1><section><form method="get" action="/studio/{tid}/dialogs"><label>Фрагмент сообщения или VK ID<input name="q" value="{e(q)}" placeholder="Например: маникюр"></label><button>Найти</button></form><a href="/studio/{tid}/dialogs">Все последние сообщения</a></section>'+ (items or '<section>Ничего не найдено.</section>'))
     @app.post("/studio/{tid}/resume")
     def resume(tid:int,peer:int=Form(),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)
-        with db.tx(True) as c:c.execute("DELETE FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer))
+        with db.tx(True) as c:
+            c.execute("DELETE FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer))
+            c.execute("DELETE FROM attention WHERE tenant_id=? AND peer=?",(tid,peer))
         return redirect(tid)
     return app

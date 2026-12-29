@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE TABLE IF NOT EXISTS handoff (
  tenant_id INTEGER NOT NULL, peer INTEGER NOT NULL, PRIMARY KEY(tenant_id,peer)
 );
+CREATE TABLE IF NOT EXISTS attention (
+ tenant_id INTEGER NOT NULL, peer INTEGER NOT NULL, reason TEXT NOT NULL,
+ opened TEXT NOT NULL, PRIMARY KEY(tenant_id,peer)
+);
 CREATE TABLE IF NOT EXISTS inbox (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, event_key TEXT NOT NULL,
  event TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, UNIQUE(tenant_id,event_key)
@@ -116,6 +120,7 @@ class Store:
         if self.pg: return PGConnection(self.path, self.schema)
         c = sqlite3.connect(self.path, timeout=15, isolation_level=None)
         c.row_factory = sqlite3.Row
+        c.create_function("lower",1,lambda v:v.casefold() if isinstance(v,str) else v)
         c.execute("PRAGMA foreign_keys=ON")
         c.execute("PRAGMA busy_timeout=15000")
         return c
@@ -140,6 +145,16 @@ class Store:
     def rows(self, sql, args=()):
         with self.tx() as c:
             return [dict(r) for r in c.execute(sql,args)]
+
+    def search_history(self, tid, query="", limit=60):
+        query=query.strip()[:200]
+        if not query:
+            return self.rows("SELECT id,peer,role,content FROM history WHERE tenant_id=? ORDER BY id DESC LIMIT ?",(tid,limit))
+        # Escape LIKE metacharacters with !; the value is always parameterized.
+        pattern="%"+query.replace("!","!!").replace("%","!%").replace("_","!_")+"%"
+        return self.rows("""SELECT id,peer,role,content FROM history WHERE tenant_id=?
+            AND (lower(content) LIKE lower(?) ESCAPE '!' OR CAST(peer AS TEXT) LIKE ? ESCAPE '!')
+            ORDER BY id DESC LIMIT ?""",(tid,pattern,pattern,limit))
 
     def tenant(self, tid):
         rows = self.rows("SELECT * FROM tenants WHERE id=?", (tid,))

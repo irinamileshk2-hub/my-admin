@@ -88,16 +88,17 @@ try {
         $Patch += @("LLM_BASE_URL=$Base", "LLM_MODEL=$Model", "LLM_PROJECT=$Project", ("LLM_API_KEY=" + (Env-Value $NewKey)))
     }
     if ($ConfigureReporter) {
-        $Reporter = (Read-Secret "GitHub fine-grained token (my-admin / Issues Read and write)").Trim()
-        if ([string]::IsNullOrWhiteSpace($Reporter)) { throw "GitHub reporter token required" }
-        $Patch += ("GITHUB_REPORTER_TOKEN=" + (Env-Value $Reporter))
+        $Reporter = (Read-Secret "GitHub reporter token (Enter = reuse existing VPS token or skip)").Trim()
+        if (-not [string]::IsNullOrWhiteSpace($Reporter)) {
+            $Patch += ("GITHUB_REPORTER_TOKEN=" + (Env-Value $Reporter))
+        } else { Write-Host "Will try the existing reporter token on VPS; update continues regardless." }
     }
     if ($Patch.Count -gt 0) {
         [IO.File]::WriteAllText($PatchFile, (($Patch -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
         Run-Native scp ($SshOptions + @($PatchFile, "${Target}:${RemoteTmp}/update.env"))
     }
     Run-Native scp ($SshOptions + @($Release, "${Target}:${RemoteTmp}/release.tar.gz"))
-    $Remote = "set -eu; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key; else bash scripts/deploy.sh; fi; rm -rf $RemoteTmp"
+    $Remote = "set -eu; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; python3 scripts/reuse_reporter.py /opt/my-admin/.env /opt/ai-team-verify.token || echo GITHUB_REPORTER_CHECK_FAILED; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key; else bash scripts/deploy.sh; fi; rm -rf $RemoteTmp"
     Run-Native ssh ($SshOptions + @($Target, $Remote))
     $RemoteTmp = $null
     Write-Host "Login: admin. Password is shown below (do not share):"

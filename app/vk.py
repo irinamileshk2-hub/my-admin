@@ -7,6 +7,7 @@ import time
 from datetime import timedelta
 import httpx
 from .store import stamp, utcnow, parse_dt, local_label
+from .agent import master_notice
 
 log=logging.getLogger("my-admin")
 VERSION="5.199"
@@ -97,7 +98,7 @@ def reminders(db,t):
         if local.hour>=8 and t["owner_id"]:
             today=[r for r in rows if parse_dt(r["start"]).astimezone(local.tzinfo).date()==local.date()]
             summary="\n".join(f'{local_label(t,parse_dt(r["start"]))} — {r["service_name"]}' for r in today)
-            db.enqueue(c,t["id"],t["owner_id"],"Расписание на сегодня:\n"+(summary or "Предстоящих записей нет."),
+            db.enqueue(c,t["id"],t["owner_id"],"🔔 МАСТЕРУ · Расписание на сегодня:\n"+(summary or "Предстоящих записей нет."),
                        dedup=f'morning:{t["id"]}:{local.date()}')
 
 class Workers:

@@ -94,9 +94,15 @@ class Model:
                 c.execute("INSERT INTO metrics(tenant_id,created,model,input,output,elapsed,error) VALUES(?,?,?,?,?,?,?)",
                     (tid,stamp(utcnow()),self.model,usage.get("prompt_tokens"),usage.get("completion_tokens"),time.monotonic()-started,error))
 
-def keyboard(nonce):
+def dialog_link(group_id,peer):
+    return f"https://vk.ru/gim{int(group_id)}?sel={int(peer)}"
+
+def master_notice(t, peer, body):
+    return f"🔔 МАСТЕРУ · {body}\nОткрыть диалог: {dialog_link(t['group_id'],peer)}"
+
+def keyboard(nonce,owner=False):
     return {"inline":True,"buttons":[[{"action":{"type":"text","label":"Подтвердить",
-        "payload":json.dumps({"confirm":nonce})},"color":"positive"}]]}
+        "payload":json.dumps({"confirm":nonce,"owner":owner})},"color":"positive"}]]}
 
 class Agent:
     def __init__(self,store,model=None):
@@ -105,35 +111,47 @@ class Agent:
 
     def process(self,tid,peer,text,event_id,payload=None,from_owner=False):
         t=self.db.tenant(tid)
-        owner=bool(t["owner_id"] and peer==t["owner_id"] and from_owner)
+        verified=bool(t["owner_id"] and peer==t["owner_id"] and from_owner)
+        demo=verified and t["group_id"]==int(os.getenv("DEMO_GROUP_ID","244643963"))
+        owner=verified and not demo
+        if demo and text.startswith("/мастер "):
+            owner=True;text=text[len("/мастер "):].strip()
+        elif demo and text.startswith("/клиент "):
+            owner=False;text=text[len("/клиент "):].strip()
+        label=("💬 МАСТЕР · " if owner else "💬 КЛИЕНТ · ") if demo else ""
         if not t["enabled"]: return
         if payload:
             try:
                 token=json.loads(payload) if isinstance(payload,str) else payload
                 nonce=token["confirm"]
                 if not isinstance(nonce,str): raise ValueError()
+                if demo:
+                    owner=bool(token.get("owner") is True and verified)
+                    label="💬 МАСТЕР · " if owner else "💬 КЛИЕНТ · "
             except (ValueError,KeyError,TypeError): nonce=None
             if nonce:
                 with self.db.tx(True) as c:
                     if c.execute("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)).fetchone(): return
                     body,changed=self.db.confirm(c,tid,peer,nonce,owner)
-                    self.finish(c,t,peer,event_id,text,body)
+                    self.finish(c,t,peer,event_id,text,body,owner=owner,label=label)
                     if changed and not owner:
-                        self.db.enqueue(c,tid,t["owner_id"],f"Изменение записи клиента VK id{peer}: {body}",dedup=f"owner:{tid}:{event_id}")
+                        self.db.enqueue(c,tid,t["owner_id"],master_notice(t,peer,f"Изменение записи: {body}"),dedup=f"owner:{tid}:{event_id}")
                 return
         if self.db.rows("SELECT 1 FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer)) and not owner:return
         if self.db.rows("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)):return
         services=self.db.services(tid)
         own=self.db.rows("""SELECT id,service_id,service_name,price,start,"end" FROM appointments
            WHERE tenant_id=? AND peer=? AND active=1 AND start>=? ORDER BY start""",(tid,peer,stamp(utcnow())))
-        history=self.db.rows("SELECT role,content FROM history WHERE tenant_id=? AND peer=? ORDER BY id DESC LIMIT 12",(tid,peer))
+        roles=("owner_user","owner_assistant") if owner else ("user","assistant")
+        history=self.db.rows("SELECT role,content FROM history WHERE tenant_id=? AND peer=? AND role IN (?,?) ORDER BY id DESC LIMIT 12",(tid,peer,*roles))
+        for item in history:item["role"]=item["role"].removeprefix("owner_")
         ctx={"now":utcnow().astimezone(ZoneInfo(t["timezone"])).isoformat(),"timezone":t["timezone"],
              "verified_owner":owner,"studio":t["name"],"faq":t["faq"],"services":services,
              "my_bookings":own,"history":list(reversed(history)),"message":text}
-        failed=False
+        failed=False; failure=""
         try: d=self.model(tid,ctx)
-        except Exception:
-            failed=True; d=Decision(kind="handoff")
+        except Exception as exc:
+            failed=True; failure=model_error(exc); d=Decision(kind="handoff")
         with self.db.tx(True) as c:
             if c.execute("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)).fetchone(): return
             c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(tid,peer))
@@ -144,16 +162,20 @@ class Agent:
                 c.execute("DELETE FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer))
                 body="Сейчас помощник временно недоступен. Мы передадим вопрос мастеру." if t["owner_id"] and not owner else "Помощник временно недоступен. Попробуйте позже."
                 if owner:notify=False
-            self.finish(c,t,peer,event_id,text,body,kb)
+            if notify and not owner:
+                c.execute("""INSERT INTO attention(tenant_id,peer,reason,opened) VALUES(?,?,?,?)
+                    ON CONFLICT(tenant_id,peer) DO UPDATE SET reason=excluded.reason,opened=excluded.opened""",
+                    (tid,peer,failure or "Передано мастеру",stamp(utcnow())))
+            self.finish(c,t,peer,event_id,text,body,kb,owner,label)
             if notify:
-                self.db.enqueue(c,tid,t["owner_id"],f"Нужен ответ мастера: VK id{peer}. {text[:1000]}",
-                                dedup=f"owner:{tid}:{event_id}")
+                note=("AI недоступен: "+failure+". " if failed else "")+"Нужен ответ: "+text[:1000]
+                self.db.enqueue(c,tid,t["owner_id"],master_notice(t,peer,note),dedup=f"owner:{tid}:{event_id}")
 
-    def finish(self,c,t,peer,event_id,text,body,kb=None):
+    def finish(self,c,t,peer,event_id,text,body,kb=None,owner=False,label=""):
         tid=t["id"]
-        self.db.record(c,tid,peer,"user",text)
-        self.db.record(c,tid,peer,"assistant",body)
-        self.db.enqueue(c,tid,peer,body,kb,f"reply:{tid}:{event_id}")
+        self.db.record(c,tid,peer,"owner_user" if owner else "user",text)
+        self.db.record(c,tid,peer,"owner_assistant" if owner else "assistant",body)
+        self.db.enqueue(c,tid,peer,label+body,kb,f"reply:{tid}:{event_id}")
 
     def act(self,c,t,peer,d,services,own,owner):
         tid=t["id"]; kind=d.kind
@@ -194,4 +216,4 @@ class Agent:
             action={"kind":kind,"service_id":s["id"],"price":d.price}
             body=f'Изменить цену услуги «{s["name"]}» на {d.price} ₽?'
         else:return "Я не могу выполнить это действие.",None,False
-        return body,keyboard(self.db.propose(c,tid,peer,action)),False
+        return body,keyboard(self.db.propose(c,tid,peer,action),owner),False

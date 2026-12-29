@@ -141,6 +141,27 @@ class Core(unittest.TestCase):
         self.book()
         renewed=Store(self.db.path,self.schema or "public")
         self.assertEqual(len(renewed.rows("SELECT * FROM appointments")),1)
+    def test_demo_roles_and_402_attention(self):
+        from app.agent import ModelError, dialog_link
+        group=244643963
+        demo=self.db.create(group,"Demo",owner_id=999,hours=self.hours)
+        m=Mock(side_effect=ModelError("HTTP 402: недостаточно средств"))
+        a=Agent(self.db,m)
+        a.process(demo,999,"Сколько стоит маникюр?","d1",from_owner=True)
+        self.assertFalse(m.call_args.args[1]["verified_owner"])
+        rows=self.db.rows("SELECT body FROM outbox WHERE tenant_id=? ORDER BY id",(demo,))
+        self.assertIn("КЛИЕНТ",rows[0]["body"])
+        self.assertIn("МАСТЕРУ",rows[1]["body"])
+        self.assertIn("HTTP 402",rows[1]["body"])
+        self.assertIn(dialog_link(group,999),rows[1]["body"])
+        self.assertEqual(len(self.db.rows("SELECT * FROM attention WHERE tenant_id=?",(demo,))),1)
+        self.assertEqual(len(self.db.search_history(demo,"МАНИКЮР")),1)
+        a.process(demo,999,"/мастер Что в расписании?","d2",from_owner=True)
+        self.assertTrue(m.call_args.args[1]["verified_owner"])
+        self.assertEqual(len(m.call_args.args[1]["history"]),0)
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox WHERE tenant_id=?",(demo,))),3)
+        self.assertIn("МАСТЕР",self.db.rows("SELECT body FROM outbox WHERE tenant_id=? ORDER BY id DESC LIMIT 1",(demo,))[0]["body"])
+        self.assertFalse(self.db.search_history(self.second,"маникюр"))
     def test_model_error_and_public_report_redact(self):
         import httpx
         from app.agent import model_error
@@ -205,6 +226,7 @@ class Core(unittest.TestCase):
         self.assertEqual(client.get("/",auth=("admin","test-secret")).status_code,200)
         self.assertEqual(client.get(f"/studio/{self.tid}",auth=("admin","test-secret")).status_code,200)
         self.assertIn("Проверить подключение VK",client.get(f"/studio/{self.tid}",auth=("admin","test-secret")).text)
+        self.assertEqual(client.get(f"/studio/{self.tid}/dialogs",auth=("admin","test-secret")).status_code,200)
         self.assertEqual(client.post(f"/studio/{self.tid}/service",auth=("admin","test-secret"),data={"name":"X","price":1,"minutes":30,"csrf_token":"bad"}).status_code,403)
 
 if __name__=="__main__":unittest.main()
