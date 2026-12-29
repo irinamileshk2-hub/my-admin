@@ -19,8 +19,12 @@ if ! docker compose run --rm --no-deps app python -m app.migrate; then
   echo POSTGRES_MIGRATION_FAILED
   exit 1
 fi
+docker compose run --rm -T --no-deps app python -m app.seed
+if [ -n "${1:-}" ]; then
+  docker compose run --rm -T --no-deps app python -m app.rotate_vk < "$1"
+  rm -f "$1"
+fi
 docker compose up -d --wait --wait-timeout 120 app
-docker compose exec -T app python -m app.seed
 docker compose exec -T app python -m app.probe || echo EXTERNAL_PROBE_REQUIRES_ATTENTION
 docker compose ps
 echo MY_ADMIN_INSTALL_OK

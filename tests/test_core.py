@@ -141,6 +141,18 @@ class Core(unittest.TestCase):
         self.book()
         renewed=Store(self.db.path,self.schema or "public")
         self.assertEqual(len(renewed.rows("SELECT * FROM appointments")),1)
+    def test_vk_rotation_does_not_change_other_tenant(self):
+        from app.rotate_vk import rotate
+        with self.db.tx(True) as c:
+            c.execute("UPDATE tenants SET token=?,cursor=? WHERE id=?",("old","12",self.tid))
+        rotate(self.db,111,"new-fake-key")
+        t=self.db.tenant(self.tid)
+        self.assertEqual(t["token"],"new-fake-key")
+        self.assertIsNone(t["cursor"])
+        self.assertEqual(t["owner_id"],999)
+        self.assertEqual(self.db.tenant(self.second)["token"],"")
+        self.assertEqual(self.db.services(self.tid)[0]["price"],1800)
+        with self.assertRaises(ValueError):rotate(self.db,111,"")
     def test_vk_error_diagnostic_redacts_secret(self):
         import httpx
         token="vk1.a.example_secret"
