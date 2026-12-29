@@ -55,7 +55,7 @@ try {
         Run-Native scp ($SshOptions + @($EnvFile, "${Target}:${RemoteTmp}/settings.env"))
     }
     Run-Native scp ($SshOptions + @($Release, "${Target}:${RemoteTmp}/release.tar.gz"))
-    $Remote = "set -eu; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; docker compose build; docker compose run --rm app python -m unittest discover -s tests -v; docker compose up -d --wait --wait-timeout 90; docker compose exec -T app python -m app.seed; docker compose ps; rm -rf $RemoteTmp; echo MY_ADMIN_INSTALL_OK"
+    $Remote = "set -eu; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; docker compose build; docker compose run --rm app python -m unittest discover -s tests -v; docker compose up -d --wait --wait-timeout 90; docker compose exec -T app python -m app.seed; docker compose exec -T app python -m app.probe || echo EXTERNAL_PROBE_REQUIRES_ATTENTION; docker compose ps; rm -rf $RemoteTmp; echo MY_ADMIN_INSTALL_OK"
     Run-Native ssh ($SshOptions + @($Target, $Remote))
     Write-Host "Login: admin. Password is shown below (do not share):"
     Run-Native ssh ($SshOptions + @($Target, "grep '^ADMIN_PASSWORD=' /opt/my-admin/.env"))
