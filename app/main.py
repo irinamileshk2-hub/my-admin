@@ -5,8 +5,8 @@ import secrets
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
-from fastapi import FastAPI, Form, HTTPException, Depends, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Form, HTTPException, Depends, Request, File, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .store import Store, validate_hours, utcnow, stamp, parse_dt, local_label
@@ -15,6 +15,7 @@ from .vk import Workers, diagnose
 from .reporter import run as run_reporter
 
 from .ui import e, page, calendar, services_panel, hours_panel
+from . import onboarding as ob
 
 def create_app(db=None, start_workers=True):
     db=db or Store.runtime()
@@ -45,7 +46,78 @@ def create_app(db=None, start_workers=True):
     def home(_=Depends(admin)):
         rows=db.rows("SELECT id,group_id,name,enabled FROM tenants ORDER BY id")
         items="".join(f'<section><a href="/studio/{r["id"]}"><b>{e(r["name"])}</b></a><p>VK {r["group_id"]} · <span class="pill">{e(workers.status.get(r["id"],"Ожидание" if r["enabled"] else "Отключён"))}</span></p></section>' for r in rows)
-        return page("Клиенты",f'<h1>Клиенты ({len(rows)})</h1>{items}<section><details><summary><b>Добавить нового клиента</b></summary><p>Только для нового сообщества. Уже добавленную студию откройте выше.</p><form method="post" action="/studio">{hidden()}<label>Название<input required name="name"></label><label>Числовой ID сообщества VK<input required type="number" min="1" name="group_id"></label><label>Ключ сообщества<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца (0 — пока без уведомлений)<input type="number" min="0" name="owner_id" value="0"></label><label>Часовой пояс<input name="tz" value="Asia/Krasnoyarsk"></label><button>Создать студию</button></form></details></section>')
+        drafts=""
+        for d in db.rows("SELECT * FROM onboarding ORDER BY id DESC"):
+            p=ob.parse_profile(d["profile"])
+            label="Тест" if d["kind"]=="test" else "Мастер"
+            status="Подключена" if d["tenant_id"] else "Ожидает подключения"
+            drafts+=f'<section class="between"><div><b>{e(p.name)}</b><p class="muted">{label} · {status} · {len(p.services)} услуг</p></div><a class="btn secondary" href="/onboarding/{d["id"]}">Открыть анкету</a></section>'
+        if drafts:drafts="<h2 style='margin-bottom:12px'>Анкеты</h2>"+drafts
+        return page("Клиенты",f'<h1>Клиенты ({len(rows)})</h1><section><h2>Подключить мастера</h2><p>Заполните одну анкету — услуги, цены и рабочие часы перенесутся в кабинет автоматически.</p><div class="row"><a class="btn" href="/onboarding/new">Новая анкета</a><a class="btn secondary" href="/onboarding/new?kind=test">Тестовая анкета</a><a class="btn secondary" href="/onboarding/form">Скачать анкету мастера (HTML)</a></div><form method="post" action="/onboarding/import" enctype="multipart/form-data" style="margin-top:14px">{hidden()}<label>Импорт заполненной анкеты (JSON)<input required type="file" accept=".json,application/json" name="file"></label><button class="secondary">Импортировать</button></form></section>{drafts}{items}<section><details><summary><b>Добавить нового клиента</b></summary><p>Только для нового сообщества. Уже добавленную студию откройте выше.</p><form method="post" action="/studio">{hidden()}<label>Название<input required name="name"></label><label>Числовой ID сообщества VK<input required type="number" min="1" name="group_id"></label><label>Ключ сообщества<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца (0 — пока без уведомлений)<input type="number" min="0" name="owner_id" value="0"></label><label>Часовой пояс<input name="tz" value="Asia/Krasnoyarsk"></label><button>Создать студию</button></form></details></section>')
+    def form_error(exc):
+        if hasattr(exc,"errors"):
+            message="; ".join(".".join(str(x) for x in r["loc"])+": "+r["msg"] for r in exc.errors())
+        else:message=str(exc)
+        response=page("Проверьте анкету",f'<section><h1>Не удалось сохранить</h1><p>{e(message)}</p><p>Вернитесь назад в браузере и исправьте данные.</p><a href="/">Все студии</a></section>')
+        response.status_code=400
+        return response
+    @app.get("/onboarding/new")
+    def new_questionnaire(kind:str="pilot",_=Depends(admin)):
+        if kind not in ("pilot","test"):raise HTTPException(400)
+        sample=None
+        if kind=="test":
+            sample=ob.Profile(name="Тестовая студия №2",timezone="Asia/Krasnoyarsk",
+                services=[ob.Service(name="Маникюр с покрытием",price=1900,minutes=90),
+                          ob.Service(name="Педикюр",price=2400,minutes=90)],
+                hours={str(i):[["10:00","19:00"]] for i in range(7)},
+                notes="Демонстрационные данные. Запись по предварительной договорённости.")
+        return ob.questionnaire(sample,kind=kind,hidden=hidden())
+    @app.get("/onboarding/form")
+    def offline_questionnaire(_=Depends(admin)):
+        return Response(ob.questionnaire(offline=True),media_type="text/html",headers={"Content-Disposition":"attachment; filename=anketa-mastera.html"})
+    @app.post("/onboarding")
+    def submit_questionnaire(profile_json:str=Form(),kind:str=Form("pilot"),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token)
+        try:did=ob.save(db,ob.parse_profile(profile_json),kind)
+        except ValueError as exc:return form_error(exc)
+        return RedirectResponse(f"/onboarding/{did}",303)
+    @app.post("/onboarding/import")
+    async def import_questionnaire(file:UploadFile=File(),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token)
+        try:did=ob.save(db,ob.parse_profile(await file.read(100001)),"pilot")
+        except ValueError as exc:return form_error(exc)
+        return RedirectResponse(f"/onboarding/{did}",303)
+    def get_draft(did):
+        rows=db.rows("SELECT * FROM onboarding WHERE id=?",(did,))
+        if not rows:raise HTTPException(404)
+        return rows[0]
+    @app.get("/onboarding/{did}")
+    def questionnaire_summary(did:int,_=Depends(admin)):
+        d=get_draft(did);p=ob.parse_profile(d["profile"])
+        services="".join(f'<tr><td>{e(s.name)}</td><td>{s.price} ₽</td><td>{s.minutes} мин</td></tr>' for s in p.services)
+        days="".join(f'<li>{ob.DAYS[int(i)]}: {e(", ".join(a+"–"+b for a,b in intervals))}</li>' for i,intervals in sorted(p.hours.items()) if intervals)
+        if d["tenant_id"]:
+            connection=f'<p>Студия создана. Для изменения настроек используйте кабинет.</p><a class="btn" href="/studio/{d["tenant_id"]}">Открыть кабинет</a>'
+        else:
+            connection=f'<section><h2>Подключить группу VK</h2><p>Укажите отдельную группу и ID мастера. Студия создаётся с выключенным ботом: проверьте подключение в кабинете и включите его после проверки.</p><form method="post" action="/onboarding/{did}/connect">{hidden()}<label>Числовой ID группы или ссылка vk.ru/club...<input name="group_id" required></label><label>Числовой VK ID мастера<input name="owner_id" type="number" min="1" required></label><label>Ключ сообщества (можно добавить в кабинете)<input name="token" type="password" autocomplete="off"></label><button>Создать кабинет студии</button></form></section><a class="btn secondary" href="/onboarding/{did}/edit">Изменить анкету</a>'
+        return page("Анкета",f'<div class="site-home"><h1>{e(p.name)}</h1><p class="muted">{"Тестовая анкета" if d["kind"]=="test" else "Анкета мастера"}</p><section><h2>Услуги и цены</h2><table><tr><th>Услуга</th><th>Цена</th><th>Время</th></tr>{services}</table><h2 style="margin-top:18px">Расписание</h2><p>{e(p.timezone)}</p><ul>{days}</ul><h2>База знаний</h2><p style="white-space:pre-wrap">{e(p.faq() or "Пока не заполнена")}</p></section>{connection}</div>')
+    @app.get("/onboarding/{did}/edit")
+    def edit_questionnaire(did:int,_=Depends(admin)):
+        d=get_draft(did)
+        if d["tenant_id"]:return redirect(d["tenant_id"])
+        return ob.questionnaire(ob.parse_profile(d["profile"]),d["kind"],hidden(),did)
+    @app.post("/onboarding/{did}/edit")
+    def update_questionnaire(did:int,profile_json:str=Form(),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token);d=get_draft(did)
+        try:ob.save(db,ob.parse_profile(profile_json),d["kind"],did)
+        except ValueError as exc:return form_error(exc)
+        return RedirectResponse(f"/onboarding/{did}",303)
+    @app.post("/onboarding/{did}/connect")
+    def connect_questionnaire(did:int,group_id:str=Form(),owner_id:int=Form(),token:str=Form(""),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token)
+        try:tid=ob.connect(db,did,group_id,owner_id,token)
+        except ValueError as exc:return form_error(exc)
+        return RedirectResponse(f"/studio/{tid}#vk",303)
     @app.post("/studio")
     def create(name:str=Form(),group_id:int=Form(),token:str=Form(""),owner_id:int=Form(0),tz:str=Form("Asia/Krasnoyarsk"),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)

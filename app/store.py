@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS tenants (
  timezone TEXT NOT NULL, hours TEXT NOT NULL, faq TEXT NOT NULL DEFAULT '',
  enabled INTEGER NOT NULL DEFAULT 1, cursor TEXT
 );
+CREATE TABLE IF NOT EXISTS onboarding (
+ id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('pilot','test')),
+ profile TEXT NOT NULL, created TEXT NOT NULL, tenant_id INTEGER UNIQUE REFERENCES tenants(id)
+);
 CREATE TABLE IF NOT EXISTS services (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
  name TEXT NOT NULL, price INTEGER NOT NULL CHECK(price>=0),

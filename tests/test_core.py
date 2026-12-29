@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import tempfile
 import uuid
@@ -55,6 +56,70 @@ class Core(unittest.TestCase):
         return self.confirm(tid,peer,self.plan(tid,peer,sid))
     def active(self,tid=None):
         return self.db.rows("SELECT * FROM appointments WHERE active=1 AND tenant_id=?",(tid or self.tid,))
+    def test_onboarding_two_studios(self):
+        from app.onboarding import Profile,save,connect
+        def profile(name,price):
+            return Profile(name=name,timezone="Asia/Krasnoyarsk",services=[{"name":"Маникюр","price":price,"minutes":60}],
+                           hours={str(i):[["09:00","20:00"]] for i in range(7)},address="Адрес "+name,notes="По записи")
+        a=save(self.db,profile("Тестовая",1200),"test")
+        b=save(self.db,profile("Мастер",2100),"pilot")
+        self.assertEqual(len(self.db.rows("SELECT * FROM tenants")),2)
+        ta=connect(self.db,a,"https://vk.ru/club333",999,"test-key")
+        self.assertEqual(connect(self.db,a,"333",999,"ignored"),ta)
+        with self.assertRaises(ValueError):connect(self.db,b,"333",999,"")
+        self.assertIsNone(self.db.rows("SELECT tenant_id FROM onboarding WHERE id=?",(b,))[0]["tenant_id"])
+        tb=connect(self.db,b,"444",888,"")
+        self.assertNotEqual(ta,tb)
+        self.assertEqual(self.db.tenant(ta)["enabled"],0)
+        self.assertEqual(self.db.tenant(tb)["enabled"],0)
+        self.assertEqual(self.db.tenant(ta)["token"],"test-key")
+        self.assertEqual(self.db.tenant(tb)["owner_id"],888)
+        self.assertIn("Адрес Мастер",self.db.tenant(tb)["faq"])
+        sa,sb=self.db.services(ta)[0],self.db.services(tb)[0]
+        self.assertEqual((sa["price"],sb["price"]),(1200,2100))
+        self.assertFalse(self.book(ta,1,sa["id"])[1])
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET enabled=1 WHERE id IN (?,?)",(ta,tb))
+        self.assertTrue(self.book(ta,1,sa["id"])[1])
+        self.assertTrue(self.book(tb,1,sb["id"])[1])
+        with self.assertRaises(ValueError):save(self.db,profile("Изменение",1),"test",a)
+        with self.assertRaises(ValueError):connect(self.db,a,"555",999,"")
+        self.assertEqual(len(self.db.rows("SELECT * FROM tenants")),4)
+
+    def test_web_questionnaire(self):
+        profile={"name":"Анна","timezone":"Asia/Krasnoyarsk","services":[{"name":"Своя услуга","price":1700,"minutes":90}],
+                 "hours":{"0":[["09:00","12:00"],["14:00","18:00"]]},"notes":"Оплата наличными"}
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"password"}):
+            client=TestClient(create_app(self.db,start_workers=False))
+            client.auth=("admin","password")
+            home=client.get("/")
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',home.text)[1]
+            self.assertIn("Тестовая анкета",home.text)
+            self.assertEqual(client.get("/onboarding/new?kind=test").status_code,200)
+            html=client.get("/onboarding/form")
+            self.assertIn("attachment",html.headers["Content-Disposition"])
+            self.assertNotIn("csrf_token",html.text)
+            self.assertIn("Скачать заполненную анкету",html.text)
+            bad=client.post("/onboarding",data={"csrf_token":csrf,"kind":"test","profile_json":"{}"})
+            self.assertEqual(bad.status_code,400)
+            self.assertEqual(self.db.rows("SELECT * FROM onboarding"),[])
+            r=client.post("/onboarding/import",data={"csrf_token":csrf},files={"file":("profile.json",json.dumps(profile),"application/json")},follow_redirects=False)
+            self.assertEqual(r.status_code,303)
+            url=r.headers["location"]
+            self.assertIn("1700",client.get(url).text)
+            self.assertIn("Своя услуга",client.get(url+"/edit").text)
+            profile["services"][0]["price"]=1800
+            r=client.post(url+"/edit",data={"csrf_token":csrf,"profile_json":json.dumps(profile)},follow_redirects=False)
+            self.assertEqual(r.status_code,303)
+            self.assertEqual(client.post(url+"/connect",data={"csrf_token":csrf,"group_id":"111","owner_id":999}).status_code,400)
+            r=client.post(url+"/connect",data={"csrf_token":csrf,"group_id":"333","owner_id":999},follow_redirects=False)
+            self.assertEqual(r.status_code,303)
+            t=self.db.rows("SELECT * FROM tenants WHERE group_id=333")[0]
+            self.assertEqual(json.loads(t["hours"]),profile["hours"])
+            self.assertEqual(self.db.services(t["id"])[0]["price"],1800)
+            self.assertEqual(t["enabled"],0)
+            self.assertIn("Бот отключён",client.get(r.headers["location"].split("#")[0]).text)
+            self.assertEqual(client.get("/onboarding/9999").status_code,404)
+
     def test_race_20(self):
         plans=[self.plan(self.tid,i+1,self.sid) for i in range(20)]
         with ThreadPoolExecutor(max_workers=20) as ex:
