@@ -6,4 +6,4 @@ COPY app ./app
 COPY tests ./tests
 USER 10001
 EXPOSE 8080
-CMD ["uvicorn","app.main:create_app","--factory","--host","0.0.0.0","--port","8080","--workers","1"]
+CMD ["uvicorn","app.main:create_app","--factory","--host","0.0.0.0","--port","8080","--workers","1","--no-access-log"]

@@ -56,6 +56,158 @@ class Core(unittest.TestCase):
         return self.confirm(tid,peer,self.plan(tid,peer,sid))
     def active(self,tid=None):
         return self.db.rows("SELECT * FROM appointments WHERE active=1 AND tenant_id=?",(tid or self.tid,))
+    def master_profile(self,name="Мастер Анна"):
+        from app.onboarding import Profile
+        return Profile(name=name,timezone="Asia/Krasnoyarsk",services=[{"name":"Маникюр","price":1700,"minutes":60}],
+                       hours={str(i):[["09:00","20:00"]] for i in range(7)})
+    def master_client(self,kind="pilot"):
+        from app import access
+        raw=access.invite(self.db,kind)
+        client=TestClient(create_app(self.db,False,public_only=True),base_url="https://testserver")
+        self.assertEqual(client.get("/join/"+raw).status_code,200)
+        csrf=client.cookies[access.FORM_COOKIE]
+        response=client.post("/join/"+raw,data={"csrf_token":csrf,"profile_json":self.master_profile().model_dump_json(),
+          "password":"test-password-123","vk_group":"vk.ru/club333","vk_profile":"https://vk.ru/id999"},follow_redirects=False)
+        self.assertEqual(response.status_code,303,response.text)
+        self.assertIn("Secure",response.headers["set-cookie"])
+        self.assertEqual(response.headers["location"],"/master")
+        account=access.session(self.db,client.cookies[access.COOKIE])
+        return client,account,raw
+
+    def test_master_public_signup_and_operator_invitation(self):
+        from app import access
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass","PUBLIC_BASE_URL":"https://master.example.ru"}):
+            operator=TestClient(create_app(self.db,False))
+            operator.auth=("admin","operator-pass")
+            response=operator.get("/")
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',response.text)[1]
+            r=operator.post("/master-admin/invites",data={"kind":"test","label":"Анна","csrf_token":csrf})
+            self.assertEqual(r.status_code,200)
+            self.assertRegex(r.text,r'https://master.example.ru/join/[A-Za-z0-9_-]{43}')
+            self.assertIn("Анна",operator.get("/master-admin/invites").text)
+        before=len(self.db.rows("SELECT * FROM tenants"))
+        public,a,raw=self.master_client("test")
+        self.assertIn("Мастер Анна",public.get("/master").text)
+        self.assertIn(a["login"],public.get("/master").text)
+        self.assertEqual(a["kind"],"test")
+        self.assertIsNone(a["tenant_id"])
+        self.assertEqual(before,len(self.db.rows("SELECT * FROM tenants")))
+        self.assertEqual(public.get("/join/"+raw).status_code,404)
+        self.assertEqual(public.get("/master-admin/invites").status_code,404)
+        self.assertEqual(public.get("/onboarding/new").status_code,404)
+        self.assertEqual(public.get("/studio/"+str(self.tid)).status_code,404)
+        self.assertNotIn(raw,str(self.db.rows("SELECT * FROM master_invites")))
+        self.assertNotIn("test-password-123",str(self.db.rows("SELECT * FROM master_accounts")))
+        self.assertNotIn(public.cookies[access.COOKIE],str(self.db.rows("SELECT * FROM master_sessions")))
+        self.assertEqual(public.get("/master").headers["cache-control"],"no-store")
+        self.assertEqual(public.post("/master/profile",data={"csrf_token":"wrong","profile_json":self.master_profile().model_dump_json(),"vk_profile":"id999"}).status_code,403)
+        self.assertEqual(public.post("/master/profile",data={"csrf_token":a["csrf"],"profile_json":self.master_profile("Обновлено").model_dump_json(),"vk_profile":"id999"}).status_code,200)
+        self.assertIn("Обновлено",public.get("/master").text)
+        self.assertEqual(public.post("/master/logout",data={"csrf_token":a["csrf"]}).status_code,200)
+        self.assertEqual(public.get("/master",follow_redirects=False).status_code,303)
+        csrf=public.cookies[access.FORM_COOKIE]
+        self.assertEqual(public.post("/master/login",data={"csrf_token":csrf,"login":a["login"],"password":"wrong-password"}).status_code,401)
+        self.assertEqual(public.post("/master/login",data={"csrf_token":csrf,"login":a["login"],"password":"test-password-123"}).status_code,200)
+        self.assertIn("Обновлено",public.get("/master").text)
+
+    def test_master_studio_isolation_and_owner_permissions(self):
+        from app import onboarding as ob
+        first,a,_=self.master_client()
+        second,b,_=self.master_client()
+        ta=ob.connect(self.db,a["draft_id"],"333",999,"PRIVATE-A")
+        tb=ob.connect(self.db,b["draft_id"],"444",888,"PRIVATE-B")
+        p=first.get(f"/studio/{ta}")
+        self.assertEqual(p.status_code,200)
+        self.assertIn("Календарь",p.text)
+        self.assertNotIn("PRIVATE-A",p.text)
+        self.assertNotIn("Ключ VK",p.text)
+        self.assertNotIn("Все студии",p.text)
+        self.assertNotIn("Техническая диагностика",p.text)
+        for path in ("","/dialogs","/booking/new","/block/new","/booking/1","/block/1"):
+            self.assertEqual(first.get(f"/studio/{tb}{path}").status_code,404,path)
+        forms={"/faq":{"faq":" чужое"},"/hours":{"hours_json":"{}"},"/service":{"name":"Педикюр","price":1500,"minutes":60},
+               "/service/1":{"name":"test","price":10,"minutes":60},"/booking/new":{"service_id":1,"start":self.start},
+               "/booking/1/move":{"start":self.start},"/booking/1/cancel":{"confirmed":1},"/block/new":{"start":self.start,"end":self.start},
+               "/block/1/open":{},"/resume":{"peer":999},"/gap-reviewed":{"gap_at":"x"},"/inbox/1/review":{},"/outbox/1/review":{"confirmed":1}}
+        for path,data in forms.items():
+            self.assertEqual(first.post(f"/studio/{tb}{path}",data={**data,"csrf_token":a["csrf"]}).status_code,404,path)
+        for path in ("/settings","/vk-settings","/vk-check"):
+            with patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass"}):
+                self.assertEqual(first.post(f"/studio/{ta}{path}",data={"csrf_token":a["csrf"]},auth=("admin","operator-pass")).status_code,404)
+        self.assertEqual(first.post(f"/studio/{ta}/faq",data={"faq":"Мои знания","csrf_token":b["csrf"]}).status_code,403)
+        self.assertEqual(first.post(f"/studio/{ta}/faq",data={"faq":"Мои знания","csrf_token":a["csrf"]}).status_code,200)
+        self.assertEqual(self.db.tenant(ta)["faq"],"Мои знания")
+        self.assertNotEqual(self.db.tenant(tb)["faq"],"Мои знания")
+        foreign_sid=self.db.services(tb)[0]["id"]
+        self.assertEqual(first.post(f"/studio/{ta}/service/{foreign_sid}",data={"csrf_token":a["csrf"],"name":"x","price":0,"minutes":60}).status_code,404)
+        self.assertEqual(second.get(f"/studio/{ta}").status_code,404)
+        self.assertEqual(second.get(f"/studio/{tb}").status_code,200)
+        # The operator-only interface still works with its original Basic credentials.
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass"}):
+            op=TestClient(create_app(self.db,False))
+            self.assertEqual(op.get(f"/studio/{ta}",auth=("admin","operator-pass")).status_code,200)
+
+    def test_master_training_and_real_notification_gate(self):
+        from app import access,onboarding as ob,master
+        client,a,_=self.master_client()
+        counts=lambda: [len(self.db.rows("SELECT * FROM "+x)) for x in ("appointments","outbox","metrics")]
+        before=counts()
+        self.assertEqual(client.post("/master/learn",data={"step":0,"choice":"promise","csrf_token":a["csrf"]}).status_code,200)
+        self.assertEqual(access.session(self.db,client.cookies[access.COOKIE])["training_step"],0)
+        for i,lesson in enumerate(master.LESSONS):
+            self.assertEqual(client.post("/master/learn",data={"step":i,"choice":lesson[4],"csrf_token":a["csrf"]}).status_code,200)
+        self.assertIn("Вы готовы",client.get("/master/learn").text)
+        self.assertEqual(access.session(self.db,client.cookies[access.COOKIE])["training_step"],len(master.LESSONS))
+        self.assertEqual(before,counts())
+        self.assertEqual(client.post("/master/notification",data={"csrf_token":a["csrf"]}).status_code,409)
+        tid=ob.connect(self.db,a["draft_id"],"333",999,"token")
+        self.assertEqual(client.post("/master/notification",data={"csrf_token":a["csrf"]}).status_code,409)
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET enabled=1 WHERE id=?",(tid,))
+        self.assertTrue(receive(self.db,self.db.tenant(tid),[],"123"))
+        self.assertIn("Подключён",client.get("/master").text)
+        for _ in range(2):
+            self.assertEqual(client.post("/master/notification",data={"csrf_token":a["csrf"]}).status_code,200)
+        notices=self.db.rows("SELECT * FROM outbox WHERE tenant_id=?",(tid,))
+        # At most one test notification per minute.
+        self.assertLessEqual(len(notices),2)
+        self.assertTrue(all(n["peer"]==999 for n in notices))
+        self.assertEqual(client.post("/master/notification/verified",data={"csrf_token":a["csrf"]}).status_code,409)
+        with self.db.tx(True) as c:c.execute("UPDATE outbox SET sent=1 WHERE tenant_id=?",(tid,))
+        self.assertEqual(client.post("/master/notification/verified",data={"csrf_token":a["csrf"]}).status_code,200)
+        self.assertIn("Уведомления проверены",client.get("/master").text)
+
+    def test_master_access_lifecycle_and_one_use(self):
+        from app import access,onboarding as ob
+        raw=access.invite(self.db)
+        def create(_):
+            try:return access.redeem(self.db,raw,"test-password-123",self.master_profile(),vk_profile="id999")
+            except ValueError:return None
+        with ThreadPoolExecutor(max_workers=2) as pool:sessions=list(pool.map(create,range(2)))
+        self.assertEqual(sum(bool(x) for x in sessions),1)
+        old=next(x for x in sessions if x)
+        a=access.session(self.db,old)
+        self.assertIsNone(access.login(self.db,a["login"],"wrong-password"))
+        self.assertTrue(access.login(self.db,a["login"],"test-password-123"))
+        reset=access.invite(self.db,draft_id=a["draft_id"],purpose="reset")
+        next_reset=access.invite(self.db,draft_id=a["draft_id"],purpose="reset")
+        self.assertIsNone(access.inspect_invite(self.db,reset))
+        new=access.redeem(self.db,next_reset,"new-password-456")
+        self.assertIsNone(access.session(self.db,old))
+        self.assertIsNone(access.login(self.db,a["login"],"test-password-123"))
+        self.assertEqual(access.session(self.db,new)["login"],a["login"])
+        access.disable(self.db,a["draft_id"])
+        self.assertIsNone(access.session(self.db,new))
+        self.assertIsNone(access.login(self.db,a["login"],"new-password-456"))
+        expired=access.invite(self.db)
+        with self.db.tx(True) as c:c.execute("UPDATE master_invites SET expires=? WHERE token_hash=?",(stamp(utcnow()-timedelta(days=1)),access.digest(expired)))
+        self.assertIsNone(access.inspect_invite(self.db,expired))
+        did=ob.save(self.db,self.master_profile(),"pilot")
+        activation=access.invite(self.db,draft_id=did,purpose="activate")
+        activated=access.redeem(self.db,activation,"another-password")
+        self.assertEqual(access.session(self.db,activated)["draft_id"],did)
+        access.logout(self.db,activated)
+        self.assertIsNone(access.session(self.db,activated))
+
     def test_onboarding_two_studios(self):
         from app.onboarding import Profile,save,connect
         def profile(name,price):

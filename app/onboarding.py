@@ -97,12 +97,52 @@ FORM_CSS="""
 .pick input{margin:0!important}.pick label{overflow-wrap:anywhere;white-space:normal}
 .pick input:disabled{background:#f2f4f0;color:#89948b}.pick .checkline{white-space:normal}
 .daypick{display:grid;grid-template-columns:minmax(130px,1fr) 130px 130px;align-items:center;gap:10px;margin:5px 0}.daypick input{margin:0!important}
-.onboard textarea{min-height:100px}.onboard .formfoot{margin:20px 0}
+.onboard textarea{min-height:100px}.onboard .formfoot{margin:20px 0}.wizardbar{display:none;margin:14px 0}.wizardbar .progress{margin:8px 0}.wizard-nav{display:none}.wizard .wizardbar,.wizard .wizard-nav{display:block}.wizard .wizard-nav .row{justify-content:space-between}.wizard [hidden]{display:none!important}.wizard .formfoot{display:none}.wizard .formfoot.last{display:flex}.wizard .wizard-nav button{font-size:15px;padding:12px 20px}.wizard .formfoot button{font-size:15px;padding:12px 20px}
 @media(max-width:520px){.onboard section{padding:15px}.pick{grid-template-columns:minmax(100px,1fr) 75px 70px;gap:5px}.daypick{grid-template-columns:minmax(90px,1fr) 85px 85px;gap:5px}.pick input,.daypick input{padding:7px!important}}
 """
 SCRIPT=r"""
 <script>
 const form=document.querySelector('#questionnaire');
+if(form.dataset.wizard==='1'){
+  const steps=[...form.querySelectorAll('section')],bar=document.querySelector('.wizardbar');
+  let current=0;const next=document.querySelector('#wizard-next'),back=document.querySelector('#wizard-back'),footer=form.querySelector('.formfoot');
+  function show(i){current=i;steps.forEach((s,j)=>s.hidden=j!==i);
+    bar.querySelector('.progress-label').textContent='Шаг '+(i+1)+' из '+steps.length;
+    bar.querySelector('.progress span').style.width=((i+1)/steps.length*100)+'%';
+    back.disabled=i===0;next.hidden=i===steps.length-1;footer.classList.toggle('last',i===steps.length-1);
+    window.scrollTo({top:0,behavior:'smooth'});
+  }
+  function valid(i){
+    for(const f of steps[i].querySelectorAll('input,select,textarea')){if(!f.checkValidity()){show(i);f.reportValidity();return false;}}
+    const picks=steps[i].querySelectorAll('.pick[data-service]');
+    if(picks.length){
+      const selected=[...picks].filter(r=>r.querySelector('input[type=checkbox]').checked);
+      if(!selected.length){alert('Выберите хотя бы одну услугу.');return false;}
+      const names=selected.map(r=>(r.dataset.service||r.querySelector('.custom-name').value).trim().toLocaleLowerCase('ru'));
+      if(names.some(n=>!n)||new Set(names).size!==names.length){alert('Укажите разные непустые названия услуг.');return false;}
+    }
+    const days=steps[i].querySelectorAll('.daypick');
+    if(days.length){
+      const selected=[...days].filter(r=>r.querySelector('input[type=checkbox]').checked);
+      if(!selected.length){alert('Выберите хотя бы один рабочий день.');return false;}
+      for(const r of selected){
+        const a=r.querySelector('.start').value,b=r.querySelector('.end').value;
+        if(!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(a)||!(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(b)||b==='24:00')||a>=b){alert('Окончание рабочего дня должно быть позже начала.');return false;}
+      }
+    }
+    return true;
+  }
+  // Validate every step before submission and make errors visible on the relevant page.
+  form.noValidate=true;form.classList.add('wizard');show(0);
+  next.addEventListener('click',()=>{if(valid(current))show(current+1);});
+  back.addEventListener('click',()=>show(current-1));
+  form.addEventListener('submit',event=>{
+    if(current!==steps.length-1){event.preventDefault();if(valid(current))show(current+1);return;}
+    for(let i=0;i<steps.length;i++){
+      if(!valid(i)){event.preventDefault();show(i);return;}
+    }
+  });
+}
 function sync(row){let checked=row.querySelector('input[type=checkbox]').checked;
   for(const field of row.querySelectorAll('input:not([type=checkbox])')){field.disabled=!checked;field.required=checked;}}
 function wire(row){row.querySelector('input[type=checkbox]').addEventListener('change',()=>sync(row));sync(row);}
@@ -112,6 +152,7 @@ document.querySelector('#add-custom').addEventListener('click',()=>{
   document.querySelector('#custom').append(row);wire(row);row.querySelector('.custom-name').focus();
 });
 form.addEventListener('submit',event=>{
+  if(event.defaultPrevented)return;
   const services=[...document.querySelectorAll('.pick[data-service]')].filter(r=>r.querySelector('input[type=checkbox]').checked).map(r=>({
     name:r.dataset.service||r.querySelector('.custom-name').value.trim(),
     price:Number(r.querySelector('.price').value),minutes:Number(r.querySelector('.minutes').value)
@@ -137,7 +178,7 @@ form.addEventListener('submit',event=>{
 </script>
 """
 
-def questionnaire(profile=None,kind="pilot",hidden="",draft_id=None,offline=False):
+def questionnaire(profile=None,kind="pilot",hidden="",draft_id=None,offline=False,public_action=None,extra_fields="",error=""):
     p=profile.model_dump() if profile else {}
     chosen={s["name"]:s for s in p.get("services",[])}
     def row(name,minutes,custom=False,checked=False):
@@ -158,16 +199,17 @@ def questionnaire(profile=None,kind="pilot",hidden="",draft_id=None,offline=Fals
         # HTML time input cannot represent 24:00; keep that endpoint via a text input.
         days+=f'<div class="daypick" data-day="{i}" data-intervals="{e(json.dumps(intervals))}"><label class="checkline"><input type="checkbox" {"checked" if intervals else ""}>{e(day)}</label><input class="start" aria-label="{day}: начало" type="text" pattern="[0-2][0-9]:[0-5][0-9]" value="{e(a)}"><input class="end" aria-label="{day}: конец" type="text" pattern="[0-2][0-9]:[0-5][0-9]" value="{e(b)}"></div>'
     action="/onboarding" if draft_id is None else f"/onboarding/{draft_id}/edit"
-    button="Скачать заполненную анкету" if offline else "Сохранить анкету"
+    if public_action:action=public_action
+    button="Скачать заполненную анкету" if offline else "Сохранить изменения" if public_action=="/master/profile" else "Создать мой кабинет" if public_action else "Сохранить анкету"
     label="Тестовая анкета" if kind=="test" else "Анкета мастера"
     body=f'''<style>{FORM_CSS}</style><div class="onboard"><h1>{label}</h1><p class="muted">Заполните привычные настройки работы. Подключение VK выполняется отдельно. {"Тестовые цены и часы можно изменить." if kind=="test" else ""}</p>
-    <form id="questionnaire" method="post" action="{action}" data-offline="{int(offline)}">{hidden}<input type="hidden" name="kind" value="{e(kind)}"><input type="hidden" name="profile_json">
-    <section><h2>1. Как вас называют клиенты?</h2><label>Имя мастера или название студии<input name="studio_name" required maxlength="160" value="{e(p.get("name",""))}" placeholder="Например, Маникюр у Анны"></label></section>
+    <form id="questionnaire" method="post" action="{action}" data-offline="{int(offline)}" data-wizard="{int(bool(public_action))}">{hidden}<input type="hidden" name="kind" value="{e(kind)}"><input type="hidden" name="profile_json">
+    {f'<p class="notice">{e(error)}</p>' if error else ""}<div class="wizardbar"><div class="progress-label"></div><div class="progress"><span></span></div></div><section><h2>1. Как вас называют клиенты?</h2><label>Имя мастера или название студии<input name="studio_name" required maxlength="160" value="{e(p.get("name",""))}" placeholder="Например, Маникюр у Анны"></label></section>
     <section><h2>2. Какие услуги вы оказываете?</h2><p class="muted">Отметьте свои услуги, впишите цены и поправьте длительность. Время в минутах.</p><div class="pick"><small>Услуга</small><small>Цена, ₽</small><small>Минуты</small></div>{cats}<h3>Свои услуги</h3><div id="custom">{custom_rows}</div><template id="custom-template">{row("",60,True,True)}</template><button type="button" class="secondary" id="add-custom" style="margin-top:12px">+ Добавить свою услугу</button></section>
     <section><h2>3. Когда вы принимаете клиентов?</h2><label>Часовой пояс<select name="timezone">{zones}</select></label><p class="muted">Отметьте рабочие дни. Время в формате 10:00. Перерывы и исключения можно настроить в календаре позже.</p>{days}</section>
     <section><h2>4. Где вы работаете?</h2><label>Адрес (необязательно)<input name="address" maxlength="500" value="{e(p.get("address",""))}" placeholder="Город, улица, дом"></label></section>
     <section><h2>5. Что ещё нужно знать администратору?</h2><label>Условия записи, предоплата, способы оплаты, как добраться, другие вопросы (необязательно)<textarea name="notes" maxlength="10000" placeholder="Пишите своими словами">{e(p.get("notes",""))}</textarea></label></section>
-    <div class="formfoot"><button>{button}</button><span id="saved" role="status"></span></div></form></div>{SCRIPT}'''
+    {extra_fields}<div class="wizard-nav"><div class="row"><button type="button" class="secondary" id="wizard-back">Назад</button><button type="button" id="wizard-next">Далее</button></div></div><div class="formfoot"><button>{button}</button><span id="saved" role="status"></span></div></form></div>{SCRIPT}'''
     if offline:
         return f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Анкета мастера</title><style>{CSS}</style></head><body><main>{body}</main></body></html>'
-    return page(label,body)
+    return page(label,body,master=bool(public_action))

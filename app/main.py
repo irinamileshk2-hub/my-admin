@@ -1,6 +1,7 @@
 """Mobile-friendly operator console, restricted to SSH tunnel for the pilot."""
 import json
 import os
+import re
 import secrets
 import threading
 from contextlib import asynccontextmanager
@@ -17,9 +18,9 @@ from .reporter import run as run_reporter
 
 from .ui import e, page, calendar, services_panel, hours_panel
 from . import onboarding as ob
-from . import manual
+from . import manual, access, master
 
-def create_app(db=None, start_workers=True):
+def create_app(db=None, start_workers=True, public_only=False):
     db=db or Store.runtime()
     workers=Workers(db,Agent(db))
     @asynccontextmanager
@@ -30,22 +31,50 @@ def create_app(db=None, start_workers=True):
         yield
         workers.stop.set()
     app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
-    auth=HTTPBasic()
-    def admin(c:HTTPBasicCredentials=Depends(auth)):
-        password=os.getenv("ADMIN_PASSWORD","")
-        if not password or c.username!="admin" or not secrets.compare_digest(c.password.encode(),password.encode()):
-            raise HTTPException(401,"Неверный логин или пароль",headers={"WWW-Authenticate":"Basic"})
-        return True
-    # Cross-origin form protection for HTTP Basic auth: same-origin CSRF token.
+    auth=HTTPBasic(auto_error=False)
     csrf=secrets.token_urlsafe(32)
-    def check(token):
-        if not secrets.compare_digest(token,csrf):raise HTTPException(403,"Обновите страницу")
-    def hidden():return f'<input type="hidden" name="csrf_token" value="{csrf}">'
+    def valid_admin(c):
+        password=os.getenv("ADMIN_PASSWORD","")
+        return bool(not public_only and c and password and c.username=="admin" and secrets.compare_digest(c.password.encode(),password.encode()))
+    def admin(c:HTTPBasicCredentials|None=Depends(auth)):
+        if public_only:raise HTTPException(404)
+        if not valid_admin(c):raise HTTPException(401,"Неверный логин или пароль",headers={"WWW-Authenticate":"Basic"})
+        return access.Access(csrf)
+    def studio_access(tid:int,request:Request,c:HTTPBasicCredentials|None=Depends(auth)):
+        # Authorization is checked centrally on every studio route, including POSTs.
+        a=access.session(db,request.cookies.get(access.COOKIE))
+        if a:
+            if a["tenant_id"]!=tid:raise HTTPException(404)
+            return access.Access(a["csrf"],a)
+        if valid_admin(c):return access.Access(csrf)
+        if public_only:
+            if request.method=="GET":raise HTTPException(303,headers={"Location":"/master/login"})
+            raise HTTPException(401,"Войдите в кабинет")
+        raise HTTPException(401,"Войдите в кабинет",headers={"WWW-Authenticate":"Basic"})
+    def check(token,a=None):
+        expected=a.csrf if a else csrf
+        if not secrets.compare_digest(token.encode(),expected.encode()):raise HTTPException(403,"Обновите страницу")
+    def hidden(a=None):return f'<input type="hidden" name="csrf_token" value="{a.csrf if a else csrf}">'
+    @app.middleware("http")
+    async def response_headers(request,call_next):
+        # A separately exposed app never accepts operator credentials, even if supplied.
+        path=request.url.path
+        if public_only and not (path in ("/","/health","/master") or path.startswith(("/join/","/master/","/studio/"))):
+            response=Response(status_code=404)
+        else:
+            response=await call_next(request)
+        response.headers["Cache-Control"]="no-store"
+        response.headers["Referrer-Policy"]="no-referrer"
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        return response
     def redirect(tid):return RedirectResponse(f"/studio/{tid}",303)
     @app.get("/health")
     def health():return {"status":"ok","db":bool(db.rows("SELECT 1"))}
     @app.get("/",response_class=HTMLResponse)
-    def home(_=Depends(admin)):
+    def home(request:Request,c:HTTPBasicCredentials|None=Depends(auth)):
+        if public_only:return RedirectResponse("/master",303)
+        admin(c)
         rows=db.rows("SELECT id,group_id,name,enabled FROM tenants ORDER BY id")
         items="".join(f'<section><a href="/studio/{r["id"]}"><b>{e(r["name"])}</b></a><p>VK {r["group_id"]} · <span class="pill">{e(workers.connection_status(r["id"]) if r["enabled"] else "Отключён")}</span></p></section>' for r in rows)
         drafts=""
@@ -55,7 +84,7 @@ def create_app(db=None, start_workers=True):
             status="Подключена" if d["tenant_id"] else "Ожидает подключения"
             drafts+=f'<section class="between"><div><b>{e(p.name)}</b><p class="muted">{label} · {status} · {len(p.services)} услуг</p></div><a class="btn secondary" href="/onboarding/{d["id"]}">Открыть анкету</a></section>'
         if drafts:drafts="<h2 style='margin-bottom:12px'>Анкеты</h2>"+drafts
-        return page("Клиенты",f'<h1>Клиенты ({len(rows)})</h1><section><h2>Подключить мастера</h2><p>Заполните одну анкету — услуги, цены и рабочие часы перенесутся в кабинет автоматически.</p><div class="row"><a class="btn" href="/onboarding/new">Новая анкета</a><a class="btn secondary" href="/onboarding/new?kind=test">Тестовая анкета</a><a class="btn secondary" href="/onboarding/form">Скачать анкету мастера (HTML)</a></div><form method="post" action="/onboarding/import" enctype="multipart/form-data" style="margin-top:14px">{hidden()}<label>Импорт заполненной анкеты (JSON)<input required type="file" accept=".json,application/json" name="file"></label><button class="secondary">Импортировать</button></form></section>{drafts}{items}<section><details><summary><b>Добавить нового клиента</b></summary><p>Только для нового сообщества. Уже добавленную студию откройте выше.</p><form method="post" action="/studio">{hidden()}<label>Название<input required name="name"></label><label>Числовой ID сообщества VK<input required type="number" min="1" name="group_id"></label><label>Ключ сообщества<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца (0 — пока без уведомлений)<input type="number" min="0" name="owner_id" value="0"></label><label>Часовой пояс<input name="tz" value="Asia/Krasnoyarsk"></label><button>Создать студию</button></form></details></section>')
+        return page("Клиенты",f'<h1>Клиенты ({len(rows)})</h1><section><h2>Подключить мастера</h2><p>Заполните одну анкету — услуги, цены и рабочие часы перенесутся в кабинет автоматически.</p><div class="row"><a class="btn" href="/master-admin/invites">Пригласить мастера по ссылке</a><a class="btn secondary" href="/onboarding/new">Новая анкета</a><a class="btn secondary" href="/onboarding/new?kind=test">Тестовая анкета</a><a class="btn secondary" href="/onboarding/form">Скачать анкету мастера (HTML)</a></div><form method="post" action="/onboarding/import" enctype="multipart/form-data" style="margin-top:14px">{hidden()}<label>Импорт заполненной анкеты (JSON)<input required type="file" accept=".json,application/json" name="file"></label><button class="secondary">Импортировать</button></form></section>{drafts}{items}<section><details><summary><b>Добавить нового клиента</b></summary><p>Только для нового сообщества. Уже добавленную студию откройте выше.</p><form method="post" action="/studio">{hidden()}<label>Название<input required name="name"></label><label>Числовой ID сообщества VK<input required type="number" min="1" name="group_id"></label><label>Ключ сообщества<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца (0 — пока без уведомлений)<input type="number" min="0" name="owner_id" value="0"></label><label>Часовой пояс<input name="tz" value="Asia/Krasnoyarsk"></label><button>Создать студию</button></form></details></section>')
     def form_error(exc):
         if hasattr(exc,"errors"):
             message="; ".join(".".join(str(x) for x in r["loc"])+": "+r["msg"] for r in exc.errors())
@@ -98,11 +127,18 @@ def create_app(db=None, start_workers=True):
         d=get_draft(did);p=ob.parse_profile(d["profile"])
         services="".join(f'<tr><td>{e(s.name)}</td><td>{s.price} ₽</td><td>{s.minutes} мин</td></tr>' for s in p.services)
         days="".join(f'<li>{ob.DAYS[int(i)]}: {e(", ".join(a+"–"+b for a,b in intervals))}</li>' for i,intervals in sorted(p.hours.items()) if intervals)
+        contact=db.rows("SELECT vk_group,vk_profile FROM master_accounts WHERE draft_id=?",(did,))
+        hints=contact[0] if contact else {}
+        def numeric_hint(value,prefix):
+            m=re.fullmatch(r"(?:(?:https?://)?(?:www\.)?vk\.(?:ru|com)/)?(?:"+prefix+r")?(\d{1,18})/?",value)
+            return m[1] if m else ""
+        group_hint=numeric_hint(hints.get("vk_group",""),"club|public")
+        owner_hint=numeric_hint(hints.get("vk_profile",""),"id")
         if d["tenant_id"]:
             connection=f'<p>Студия создана. Для изменения настроек используйте кабинет.</p><a class="btn" href="/studio/{d["tenant_id"]}">Открыть кабинет</a>'
         else:
-            connection=f'<section><h2>Подключить группу VK</h2><p>Укажите отдельную группу и ID мастера. Студия создаётся с выключенным ботом: проверьте подключение в кабинете и включите его после проверки.</p><form method="post" action="/onboarding/{did}/connect">{hidden()}<label>Числовой ID группы или ссылка vk.ru/club...<input name="group_id" required></label><label>Числовой VK ID мастера<input name="owner_id" type="number" min="1" required></label><label>Ключ сообщества (можно добавить в кабинете)<input name="token" type="password" autocomplete="off"></label><button>Создать кабинет студии</button></form></section><a class="btn secondary" href="/onboarding/{did}/edit">Изменить анкету</a>'
-        return page("Анкета",f'<div class="site-home"><h1>{e(p.name)}</h1><p class="muted">{"Тестовая анкета" if d["kind"]=="test" else "Анкета мастера"}</p><section><h2>Услуги и цены</h2><table><tr><th>Услуга</th><th>Цена</th><th>Время</th></tr>{services}</table><h2 style="margin-top:18px">Расписание</h2><p>{e(p.timezone)}</p><ul>{days}</ul><h2>База знаний</h2><p style="white-space:pre-wrap">{e(p.faq() or "Пока не заполнена")}</p></section>{connection}</div>')
+            connection=f'<section><h2>Подключить группу VK</h2><p>Укажите отдельную группу и ID мастера. Студия создаётся с выключенным ботом: проверьте подключение в кабинете и включите его после проверки.</p><form method="post" action="/onboarding/{did}/connect">{hidden()}<label>Числовой ID группы или ссылка vk.ru/club...<input name="group_id" value="{e(group_hint)}" required></label><label>Числовой VK ID мастера<input name="owner_id" type="number" min="1" value="{e(owner_hint)}" required></label><label>Ключ сообщества (можно добавить в кабинете)<input name="token" type="password" autocomplete="off"></label><button>Создать кабинет студии</button></form></section><a class="btn secondary" href="/onboarding/{did}/edit">Изменить анкету</a>'
+        return page("Анкета",f'<div class="site-home"><h1>{e(p.name)}</h1><p class="muted">{"Тестовая анкета" if d["kind"]=="test" else "Анкета мастера"}</p><section><h2>Услуги и цены</h2><table><tr><th>Услуга</th><th>Цена</th><th>Время</th></tr>{services}</table><h2 style="margin-top:18px">Расписание</h2><p>{e(p.timezone)}</p><ul>{days}</ul><h2>База знаний</h2><p style="white-space:pre-wrap">{e(p.faq() or "Пока не заполнена")}</p></section>{master.admin_card(db,did,hidden())}{connection}</div>')
     @app.get("/onboarding/{did}/edit")
     def edit_questionnaire(did:int,_=Depends(admin)):
         d=get_draft(did)
@@ -127,13 +163,13 @@ def create_app(db=None, start_workers=True):
         except Exception:raise HTTPException(400,"Проверьте данные и уникальность группы")
         return redirect(tid)
     @app.get("/studio/{tid}",response_class=HTMLResponse)
-    def studio(tid:int,week:str="",_=Depends(admin)):
+    def studio(tid:int,week:str="",_=Depends(studio_access)):
         try:t=db.tenant(tid)
         except ValueError:raise HTTPException(404)
         hand=db.rows("""SELECT peer,reason FROM attention WHERE tenant_id=?
             UNION ALL SELECT peer,'Ручное обслуживание' AS reason FROM handoff h
             WHERE tenant_id=? AND NOT EXISTS(SELECT 1 FROM attention a WHERE a.tenant_id=h.tenant_id AND a.peer=h.peer)""",(tid,tid))
-        hrows="".join(f'<form class="attention" method="post" action="/studio/{tid}/resume">{hidden()}<input type="hidden" name="peer" value="{h["peer"]}"><div><a href="{e(dialog_link(t["group_id"],h["peer"]))}">Диалог VK {h["peer"]}</a><br><small>{e(h["reason"])}</small></div><button class="secondary">Обработано / возобновить AI</button></form>' for h in hand)
+        hrows="".join(f'<form class="attention" method="post" action="/studio/{tid}/resume">{hidden(_)}<input type="hidden" name="peer" value="{h["peer"]}"><div><a href="{e(dialog_link(t["group_id"],h["peer"]))}">Диалог VK {h["peer"]}</a><br><small>{e(h["reason"])}</small></div><button class="secondary">Обработано / возобновить AI</button></form>' for h in hand)
         stats=db.rows("SELECT count(*) calls,coalesce(sum(input),0) inp,coalesce(sum(output),0) output_tokens,coalesce(sum(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END),0) errors FROM metrics WHERE tenant_id=?",(tid,))[0]
         queue=db.rows("SELECT count(*) n FROM outbox WHERE tenant_id=? AND sent=0",(tid,))[0]["n"]
         incoming=db.rows("SELECT count(*) n FROM inbox WHERE tenant_id=? AND done=0",(tid,))[0]["n"]
@@ -141,56 +177,65 @@ def create_app(db=None, start_workers=True):
         deliveries=db.rows("SELECT id,peer,attempts,last_error FROM outbox WHERE tenant_id=? AND sent=0 AND attempts>0 ORDER BY id LIMIT 20",(tid,))
         incidents=""
         if t["poll_gap_at"]:
-            incidents+=f'<div class="notice">VK потерял или не смог разобрать часть событий ({e(t["poll_gap_at"])} UTC). Проверьте сообщения сообщества вручную.<form action="/studio/{tid}/gap-reviewed" method="post">{hidden()}<input type="hidden" name="gap_at" value="{e(t["poll_gap_at"])}"><button class="secondary">Проверено</button></form></div>'
+            incidents+=f'<div class="notice">VK потерял или не смог разобрать часть событий ({e(t["poll_gap_at"])} UTC). Проверьте сообщения сообщества вручную.<form action="/studio/{tid}/gap-reviewed" method="post">{hidden(_)}<input type="hidden" name="gap_at" value="{e(t["poll_gap_at"])}"><button class="secondary">Проверено</button></form></div>'
         for f in failures:
             try:
                 obj=json.loads(f["event"])["object"];msg=obj.get("message",obj)
                 link=f'<a href="{e(dialog_link(t["group_id"],msg["peer_id"]))}">Открыть диалог VK</a>'
             except (ValueError,TypeError,KeyError,AttributeError):link=""
-            incidents+=f'<div class="notice">Не обработано событие №{f["id"]} · {e(f["last_error"])} · {link}<form action="/studio/{tid}/inbox/{f["id"]}/review" method="post">{hidden()}<button class="secondary">Обработано вручную</button></form></div>'
+            incidents+=f'<div class="notice">Не обработано событие №{f["id"]} · {e(f["last_error"])} · {link}<form action="/studio/{tid}/inbox/{f["id"]}/review" method="post">{hidden(_)}<button class="secondary">Обработано вручную</button></form></div>'
         for d in deliveries:
-            incidents+=f'<div class="notice">Не доставлено сообщение №{d["id"]} · попыток: {d["attempts"]} · {e(d["last_error"] or "Ожидает повтор")} · <a href="{e(dialog_link(t["group_id"],d["peer"]))}">Диалог VK</a><form action="/studio/{tid}/outbox/{d["id"]}/review" method="post">{hidden()}<label class="checkline"><input name="confirmed" value="1" required type="checkbox">Обработано вручную, прекратить повторы</label><button class="secondary">Подтвердить</button></form></div>'
+            incidents+=f'<div class="notice">Не доставлено сообщение №{d["id"]} · попыток: {d["attempts"]} · {e(d["last_error"] or "Ожидает повтор")} · <a href="{e(dialog_link(t["group_id"],d["peer"]))}">Диалог VK</a><form action="/studio/{tid}/outbox/{d["id"]}/review" method="post">{hidden(_)}<label class="checkline"><input name="confirmed" value="1" required type="checkbox">Обработано вручную, прекратить повторы</label><button class="secondary">Подтвердить</button></form></div>'
         for (worker_tid,lane),err in list(workers.lane_errors.items()):
             if worker_tid==tid:incidents+=f'<div class="notice">{e({"process":"Обработка","deliver":"Отправка"}.get(lane,lane))}: {e(err)}. Автоповтор.</div>'
         if workers.supervisor_error:incidents+=f'<div class="notice">Управление службами: {e(workers.supervisor_error)}. Автоповтор.</div>'
 
         recent=db.rows("SELECT created,model,error,elapsed,input,output FROM metrics WHERE tenant_id=? ORDER BY id DESC LIMIT 10",(tid,))
         diagnostics="".join(f'<tr><td>{e(r["created"])}</td><td>{e(r["model"])}</td><td>{e(r["error"] or "Успех")}</td><td>{r["elapsed"]:.1f} с</td><td>{r["input"] or 0}/{r["output"] or 0}</td></tr>' for r in recent)
-        status=(workers.connection_status(tid) if t["token"] else "Введите ключ VK") if t["enabled"] else "Бот отключён"
+        status=master.connection_label(t) if _.master else (workers.connection_status(tid) if t["token"] else "Введите ключ VK") if t["enabled"] else "Бот отключён"
+        if _.master:
+            incidents=""
+            # Master sees business-relevant problems without infrastructure details.
+            if t["poll_gap_at"]:incidents+='<p class="notice">Была потеря связи с VK. Проверьте сообщения сообщества.</p>'
+            if failures:incidents+=f'<p class="notice">Не обработано сообщений: {len(failures)}. Откройте диалоги VK.</p>'
+            if deliveries:incidents+=f'<p class="notice">Есть недоставленные сообщения: {len(deliveries)}. Система повторяет отправку.</p>'
+        
+        vk_panel="" if _.master else f"""<section id="vk"><div class="sectionhead"><h2>Подключение VK</h2><a href="https://vk.ru/club{t["group_id"]}">Открыть группу ↗</a></div>
+        <form method="post" action="/studio/{tid}/vk-settings">{hidden(_)}<label>Ключ VK (пустое поле сохранит прежний)<input name="token" type="password" autocomplete="off" placeholder="{'Ключ сохранён' if t['token'] else 'Введите ключ сообщества'}"></label><label>VK ID владельца<input name="owner_id" type="number" min="0" value="{t["owner_id"]}"></label><label class="checkline"><input type="checkbox" name="enabled" value="1" {"checked" if t["enabled"] else ""}>Бот включён</label><div class="formfoot"><button>Сохранить подключение</button></div></form>
+        <form method="post" action="/studio/{tid}/vk-check">{hidden(_)}<label class="checkline"><input type="checkbox" name="configure" value="1">Настроить Long Poll автоматически</label><div class="formfoot"><button class="secondary">Проверить подключение VK</button></div></form></section>"""
+        diag_panel="" if _.master else f"""<section><details><summary>Техническая диагностика</summary><p class="muted">Вызовов AI: {stats["calls"]} · ошибок: {stats["errors"]} · токены: {stats["inp"]} / {stats["output_tokens"]} · ожидают обработки: {incoming} · ожидают отправки: {queue}</p><div class="scroll"><table><tr><th>Время UTC</th><th>Модель</th><th>Результат</th><th>Время</th><th>Токены</th></tr>{diagnostics}</table></div></details></section>"""
         body=f"""<div class="topline"><div><h1>{e(t["name"])}</h1><small>VK {t["group_id"]} · {e(t["timezone"])}</small></div><div class="row"><span class="pill {'off' if status!='Подключён' else ''}">{e(status)}</span><a class="btn secondary" href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту ↗</a></div></div>
-        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="#knowledge">База знаний</a><a href="#vk">Подключение VK</a><a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
+        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="#knowledge">База знаний</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
         {calendar(db,t,week)}
-        <div class="colflow">{services_panel(db,t,hidden())}{hours_panel(t,hidden())}</div>
+        <div class="colflow">{services_panel(db,t,hidden(_))}{hours_panel(t,hidden(_))}</div>
         <div class="colflow"><section id="knowledge"><div class="sectionhead"><h2>База знаний</h2></div><p class="muted">Адрес, как добраться, условия записи и отмены, способы оплаты, частые вопросы. Бот использует этот текст в ответах клиентам.</p>
-        <form method="post" action="/studio/{tid}/faq">{hidden()}<label>Информация о студии<textarea name="faq" placeholder="Например: работаем по предварительной записи. Адрес...">{e(t["faq"])}</textarea></label><div class="formfoot"><small>Цены берутся из каталога услуг.</small><button>Сохранить знания</button></div></form></section>
-        <section id="vk"><div class="sectionhead"><h2>Подключение VK</h2><a href="https://vk.ru/club{t["group_id"]}">Открыть группу ↗</a></div>
-        <form method="post" action="/studio/{tid}/vk-settings">{hidden()}<label>Ключ VK (пустое поле сохранит прежний)<input name="token" type="password" autocomplete="off" placeholder="{'Ключ сохранён' if t['token'] else 'Введите ключ сообщества'}"></label><label>VK ID владельца<input name="owner_id" type="number" min="0" value="{t["owner_id"]}"></label><label class="checkline"><input type="checkbox" name="enabled" value="1" {"checked" if t["enabled"] else ""}>Бот включён</label><div class="formfoot"><button>Сохранить подключение</button></div></form>
-        <form method="post" action="/studio/{tid}/vk-check">{hidden()}<label class="checkline"><input type="checkbox" name="configure" value="1">Настроить Long Poll автоматически</label><div class="formfoot"><button class="secondary">Проверить подключение VK</button></div></form></section></div>
+        <form method="post" action="/studio/{tid}/faq">{hidden(_)}<label>Информация о студии<textarea name="faq" placeholder="Например: работаем по предварительной записи. Адрес...">{e(t["faq"])}</textarea></label><div class="formfoot"><small>Цены берутся из каталога услуг.</small><button>Сохранить знания</button></div></form></section>
+        {vk_panel}</div>
         <section id="inbox"><div class="sectionhead"><h2>Диалоги, требующие внимания</h2><a class="btn secondary" href="/studio/{tid}/dialogs">История и поиск</a></div>{incidents}{hrows or '<p class="muted">Нет необработанных вопросов.</p>'}</section>
-        <section><details><summary>Техническая диагностика</summary><p class="muted">Вызовов AI: {stats["calls"]} · ошибок: {stats["errors"]} · токены: {stats["inp"]} / {stats["output_tokens"]} · ожидают обработки: {incoming} · ожидают отправки: {queue}</p><div class="scroll"><table><tr><th>Время UTC</th><th>Модель</th><th>Результат</th><th>Время</th><th>Токены</th></tr>{diagnostics}</table></div></details></section>"""
-        return page(t["name"],body)
+        {diag_panel}"""
+        return page(t["name"],body,master=_.master)
     def calendar_studio(tid):
         try:return db.tenant(tid)
         except ValueError:raise HTTPException(404)
-    def calendar_page(t,title,body):
-        return page(title,f'<div class="site-home"><p><a href="/studio/{t["id"]}#calendar">← Календарь · {e(t["name"])}</a></p><section><h1>{e(title)}</h1>{body}</section></div>')
-    def calendar_error(t,exc):
-        response=calendar_page(t,"Не удалось изменить календарь",f'<p>{e(exc)}</p><p>Вернитесь назад и поправьте данные. Исходные записи сохранены.</p>')
+    def calendar_page(t,title,body,owner=False):
+        return page(title,f'<div class="site-home"><p><a href="/studio/{t["id"]}#calendar">← Календарь · {e(t["name"])}</a></p><section><h1>{e(title)}</h1>{body}</section></div>',master=owner)
+    def calendar_error(t,exc,owner=False):
+        response=calendar_page(t,"Не удалось изменить календарь",f'<p>{e(exc)}</p><p>Вернитесь назад и поправьте данные. Исходные записи сохранены.</p>',owner)
         response.status_code=400
         return response
     @app.get("/studio/{tid}/booking/new")
-    def booking_new(tid:int,_=Depends(admin)):
+    def booking_new(tid:int,_=Depends(studio_access)):
         t=calendar_studio(tid)
         choices="".join(f'<option value="{s["id"]}">{e(s["name"])} · {s["price"]} ₽ · {s["minutes"]} мин</option>' for s in db.services(tid))
-        return calendar_page(t,"Новая запись",f'<p class="muted">Запись с телефона или личной встречи занимает общий календарь, даже если бот выключен.</p><form method="post" action="/studio/{tid}/booking/new">{hidden()}<label>Имя клиента<input name="client_name" maxlength="160"></label><label>VK ID клиента (если известен)<input type="number" min="0" name="peer" value="0"></label><label>Услуга<select name="service_id" required>{choices}</select></label><label>Дата и время ({e(t["timezone"])})<input required type="datetime-local" name="start"></label><label class="checkline"><input type="checkbox" name="notify" value="1">Отправить подтверждение в VK (если указан ID)</label><p class="muted">Если указан VK ID, бот также поставит напоминание о записи; без ID запись только в календаре.</p><button>Создать запись</button></form>')
+        return calendar_page(t,"Новая запись",f'<p class="muted">Запись с телефона или личной встречи занимает общий календарь, даже если бот выключен.</p><form method="post" action="/studio/{tid}/booking/new">{hidden(_)}<label>Имя клиента<input name="client_name" maxlength="160"></label><label>VK ID клиента (если известен)<input type="number" min="0" name="peer" value="0"></label><label>Услуга<select name="service_id" required>{choices}</select></label><label>Дата и время ({e(t["timezone"])})<input required type="datetime-local" name="start"></label><label class="checkline"><input type="checkbox" name="notify" value="1">Отправить подтверждение в VK (если указан ID)</label><p class="muted">Если указан VK ID, бот также поставит напоминание о записи; без ID запись только в календаре.</p><button>Создать запись</button></form>',_.master)
     @app.post("/studio/{tid}/booking/new")
-    def booking_add(tid:int,service_id:int=Form(),start:str=Form(),client_name:str=Form(""),peer:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token);t=calendar_studio(tid)
+    def booking_add(tid:int,service_id:int=Form(),start:str=Form(),client_name:str=Form(""),peer:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_);t=calendar_studio(tid)
         try:aid=manual.add(db,tid,service_id,start,client_name,peer,notify==1)
-        except (ValueError,OverflowError) as exc:return calendar_error(t,exc)
+        except (ValueError,OverflowError) as exc:return calendar_error(t,exc,_.master)
         return RedirectResponse(f"/studio/{tid}/booking/{aid}",303)
     @app.get("/studio/{tid}/booking/{aid}")
-    def booking_detail(tid:int,aid:int,_=Depends(admin)):
+    def booking_detail(tid:int,aid:int,_=Depends(studio_access)):
         t=calendar_studio(tid)
         rows=db.rows("SELECT * FROM appointments WHERE tenant_id=? AND id=?",(tid,aid))
         if not rows:raise HTTPException(404)
@@ -199,53 +244,53 @@ def create_app(db=None, start_workers=True):
         customer=e(r["client_name"] or ("VK "+str(r["peer"]) if r["peer"] else "Клиент"))
         link=f'<p><a href="{e(dialog_link(t["group_id"],r["peer"]))}">Открыть диалог VK ↗</a></p>' if r["peer"] else ""
         notify='<label class="checkline"><input name="notify" value="1" type="checkbox">Уведомить клиента в VK</label>' if r["peer"] else ""
-        actions=f'<form method="post" action="/studio/{tid}/booking/{aid}/move">{hidden()}<label>Новое время<input type="datetime-local" name="start" value="{start:%Y-%m-%dT%H:%M}" required></label>{notify}<button>Перенести запись</button></form><hr><form method="post" action="/studio/{tid}/booking/{aid}/cancel">{hidden()}{notify}<label class="checkline"><input type="checkbox" name="confirmed" value="1" required>Подтверждаю отмену</label><button class="secondary">Отменить запись</button></form>' if active else '<p class="muted">Запись завершена или отменена.</p>'
-        return calendar_page(t,r["service_name"],f'<p><b>{customer}</b> · {r["price"]} ₽</p><p>{e(local_label(t,parse_dt(r["start"])))}</p>{link}{actions}')
+        actions=f'<form method="post" action="/studio/{tid}/booking/{aid}/move">{hidden(_)}<label>Новое время<input type="datetime-local" name="start" value="{start:%Y-%m-%dT%H:%M}" required></label>{notify}<button>Перенести запись</button></form><hr><form method="post" action="/studio/{tid}/booking/{aid}/cancel">{hidden(_)}{notify}<label class="checkline"><input type="checkbox" name="confirmed" value="1" required>Подтверждаю отмену</label><button class="secondary">Отменить запись</button></form>' if active else '<p class="muted">Запись завершена или отменена.</p>'
+        return calendar_page(t,r["service_name"],f'<p><b>{customer}</b> · {r["price"]} ₽</p><p>{e(local_label(t,parse_dt(r["start"])))}</p>{link}{actions}',_.master)
     @app.post("/studio/{tid}/booking/{aid}/move")
-    def booking_move(tid:int,aid:int,start:str=Form(),notify:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token);t=calendar_studio(tid)
+    def booking_move(tid:int,aid:int,start:str=Form(),notify:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_);t=calendar_studio(tid)
         try:new_id=manual.change(db,tid,aid,start,notify==1)
-        except (ValueError,OverflowError) as exc:return calendar_error(t,exc)
+        except (ValueError,OverflowError) as exc:return calendar_error(t,exc,_.master)
         return RedirectResponse(f"/studio/{tid}/booking/{new_id}",303)
     @app.post("/studio/{tid}/booking/{aid}/cancel")
-    def booking_cancel(tid:int,aid:int,confirmed:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token);t=calendar_studio(tid)
+    def booking_cancel(tid:int,aid:int,confirmed:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_);t=calendar_studio(tid)
         if confirmed!=1:raise HTTPException(400,"Подтвердите отмену")
         try:manual.change(db,tid,aid,None,notify==1)
-        except ValueError as exc:return calendar_error(t,exc)
+        except ValueError as exc:return calendar_error(t,exc,_.master)
         return RedirectResponse(f"/studio/{tid}#calendar",303)
     @app.get("/studio/{tid}/block/new")
-    def block_new(tid:int,_=Depends(admin)):
+    def block_new(tid:int,_=Depends(studio_access)):
         t=calendar_studio(tid)
-        return calendar_page(t,"Закрыть время",f'<p>Перерыв, отпуск или личные дела. Уже существующие записи не отменяются.</p><form method="post" action="/studio/{tid}/block/new">{hidden()}<label>Начало<input type="datetime-local" name="start" required></label><label>Конец<input type="datetime-local" name="end" required></label><button>Закрыть время</button></form>')
+        return calendar_page(t,"Закрыть время",f'<p>Перерыв, отпуск или личные дела. Уже существующие записи не отменяются.</p><form method="post" action="/studio/{tid}/block/new">{hidden(_)}<label>Начало<input type="datetime-local" name="start" required></label><label>Конец<input type="datetime-local" name="end" required></label><button>Закрыть время</button></form>',_.master)
     @app.post("/studio/{tid}/block/new")
-    def block_add(tid:int,start:str=Form(),end:str=Form(),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token);t=calendar_studio(tid)
+    def block_add(tid:int,start:str=Form(),end:str=Form(),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_);t=calendar_studio(tid)
         try:manual.close_time(db,tid,start,end)
-        except (ValueError,OverflowError) as exc:return calendar_error(t,exc)
+        except (ValueError,OverflowError) as exc:return calendar_error(t,exc,_.master)
         return RedirectResponse(f"/studio/{tid}#calendar",303)
     @app.get("/studio/{tid}/block/{bid}")
-    def block_detail(tid:int,bid:int,_=Depends(admin)):
+    def block_detail(tid:int,bid:int,_=Depends(studio_access)):
         t=calendar_studio(tid)
         rows=db.rows("SELECT * FROM blocks WHERE tenant_id=? AND id=?",(tid,bid))
         if not rows:raise HTTPException(404)
         r=rows[0]
-        return calendar_page(t,"Закрытое время",f'<p>{e(local_label(t,parse_dt(r["start"])))} — {e(local_label(t,parse_dt(r["end"])))}</p><form method="post" action="/studio/{tid}/block/{bid}/open">{hidden()}<button>Открыть для записи</button></form>')
+        return calendar_page(t,"Закрытое время",f'<p>{e(local_label(t,parse_dt(r["start"])))} — {e(local_label(t,parse_dt(r["end"])))}</p><form method="post" action="/studio/{tid}/block/{bid}/open">{hidden(_)}<button>Открыть для записи</button></form>',_.master)
     @app.post("/studio/{tid}/block/{bid}/open")
-    def block_open(tid:int,bid:int,csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token);t=calendar_studio(tid)
+    def block_open(tid:int,bid:int,csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_);t=calendar_studio(tid)
         try:manual.open_time(db,tid,bid)
-        except ValueError as exc:return calendar_error(t,exc)
+        except ValueError as exc:return calendar_error(t,exc,_.master)
         return RedirectResponse(f"/studio/{tid}#calendar",303)
     @app.post("/studio/{tid}/service")
-    def service(tid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token)
+    def service(tid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
         try:db.service(tid,name,price,minutes)
         except Exception:raise HTTPException(400,"Проверьте название, цену и длительность")
         return RedirectResponse(f"/studio/{tid}#services",303)
     @app.post("/studio/{tid}/service/{sid}")
-    def edit_service(tid:int,sid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),active:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token)
+    def edit_service(tid:int,sid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),active:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
         if not name.strip() or price<0 or not 15<=minutes<=720 or active not in (0,1):raise HTTPException(400,"Проверьте услугу")
         try:
             with db.tx(True) as c:
@@ -255,8 +300,8 @@ def create_app(db=None, start_workers=True):
         if not changed:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#services",303)
     @app.post("/studio/{tid}/hours")
-    async def hours(tid:int,request:Request,_=Depends(admin)):
-        form=await request.form();check(str(form.get("csrf_token","")))
+    async def hours(tid:int,request:Request,_=Depends(studio_access)):
+        form=await request.form();check(str(form.get("csrf_token","")),_)
         try:
             if "hours_json" in form:h=json.loads(str(form["hours_json"]))
             else:
@@ -270,8 +315,8 @@ def create_app(db=None, start_workers=True):
             if not c.execute("UPDATE tenants SET hours=? WHERE id=?",(json.dumps(h),tid)).rowcount:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#hours",303)
     @app.post("/studio/{tid}/faq")
-    def update_faq(tid:int,faq:str=Form(""),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token)
+    def update_faq(tid:int,faq:str=Form(""),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
         with db.tx(True) as c:
             if not c.execute("UPDATE tenants SET faq=? WHERE id=?",(faq,tid)).rowcount:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#knowledge",303)
@@ -281,14 +326,17 @@ def create_app(db=None, start_workers=True):
         if owner_id<0 or enabled not in (0,1):raise HTTPException(400,"Проверьте настройки")
         token=token.strip()
         with db.tx(True) as c:
-            if not c.execute("UPDATE tenants SET cursor=CASE WHEN ?<>'' AND token<>? THEN NULL ELSE cursor END,token=CASE WHEN ?='' THEN token ELSE ? END,owner_id=?,enabled=? WHERE id=?",
+            c.execute("UPDATE master_accounts SET notification_checked=0 WHERE draft_id IN (SELECT o.id FROM onboarding o JOIN tenants t ON t.id=o.tenant_id WHERE t.id=? AND (t.owner_id<>? OR (?<>'' AND t.token<>?)))",(tid,owner_id,token,token))
+            if not c.execute("UPDATE tenants SET last_poll_at=NULL,cursor=CASE WHEN ?<>'' AND token<>? THEN NULL ELSE cursor END,token=CASE WHEN ?='' THEN token ELSE ? END,owner_id=?,enabled=? WHERE id=?",
                  (token,token,token,token,owner_id,enabled,tid)).rowcount:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#vk",303)
     @app.post("/studio/{tid}/settings")
     def settings(tid:int,token:str=Form(""),owner_id:int=Form(0),faq:str=Form(""),enabled:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)
         token=token.strip()
-        with db.tx(True) as c:c.execute("UPDATE tenants SET cursor=CASE WHEN ?<>'' AND token<>? THEN NULL ELSE cursor END,token=CASE WHEN ?='' THEN token ELSE ? END,owner_id=?,faq=?,enabled=? WHERE id=?",(token,token,token,token,owner_id,faq,enabled,tid))
+        with db.tx(True) as c:
+            c.execute("UPDATE master_accounts SET notification_checked=0 WHERE draft_id IN (SELECT o.id FROM onboarding o JOIN tenants t ON t.id=o.tenant_id WHERE t.id=? AND (t.owner_id<>? OR (?<>'' AND t.token<>?)))",(tid,owner_id,token,token))
+            c.execute("UPDATE tenants SET last_poll_at=NULL,cursor=CASE WHEN ?<>'' AND token<>? THEN NULL ELSE cursor END,token=CASE WHEN ?='' THEN token ELSE ? END,owner_id=?,faq=?,enabled=? WHERE id=?",(token,token,token,token,owner_id,faq,enabled,tid))
         return redirect(tid)
     @app.post("/studio/{tid}/vk-check",response_class=HTMLResponse)
     def vk_check(tid:int,csrf_token:str=Form(),configure:int=Form(0),_=Depends(admin)):
@@ -298,7 +346,7 @@ def create_app(db=None, start_workers=True):
         result=diagnose(t,bool(configure))
         return page("Проверка VK",f'<p><a href="/studio/{tid}">← Назад к студии</a></p><section><h1>Проверка подключения</h1>'+''.join(f'<p>{e(line)}</p>' for line in result)+'</section>')
     @app.get("/studio/{tid}/dialogs",response_class=HTMLResponse)
-    def dialogs(tid:int,q:str="",peer:int|None=None,_=Depends(admin)):
+    def dialogs(tid:int,q:str="",peer:int|None=None,_=Depends(studio_access)):
         try:t=db.tenant(tid)
         except ValueError:raise HTTPException(404)
         if peer is not None:
@@ -306,30 +354,34 @@ def create_app(db=None, start_workers=True):
         else:rows=db.search_history(tid,q)
         labels={"user":"Клиент","assistant":"Бот клиенту","owner_user":"Мастер","owner_assistant":"Бот мастеру","manual":"Ручной ответ мастера"}
         items="".join(f'<section><small>{e(labels.get(r["role"],r["role"]))} · VK {r["peer"]} · # {r["id"]}</small><p style="white-space:pre-wrap">{e(r["content"])}</p><a href="{e(dialog_link(t["group_id"],r["peer"]))}">Открыть VK</a> · <a href="/studio/{tid}/dialogs?peer={r["peer"]}">История диалога</a></section>' for r in rows)
-        return page("Диалоги",f'<p><a href="/studio/{tid}">← Назад к студии</a></p><h1>Диалоги</h1><section><form method="get" action="/studio/{tid}/dialogs"><label>Фрагмент сообщения или VK ID<input name="q" value="{e(q)}" placeholder="Например: маникюр"></label><button>Найти</button></form><a href="/studio/{tid}/dialogs">Все последние сообщения</a></section>'+ (items or '<section>Ничего не найдено.</section>'))
+        return page("Диалоги",f'<p><a href="/studio/{tid}">← Назад к студии</a></p><h1>Диалоги</h1><section><form method="get" action="/studio/{tid}/dialogs"><label>Фрагмент сообщения или VK ID<input name="q" value="{e(q)}" placeholder="Например: маникюр"></label><button>Найти</button></form><a href="/studio/{tid}/dialogs">Все последние сообщения</a></section>'+ (items or '<section>Ничего не найдено.</section>'),master=_.master)
     @app.post("/studio/{tid}/gap-reviewed")
-    def gap_reviewed(tid:int,gap_at:str=Form(),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token)
+    def gap_reviewed(tid:int,gap_at:str=Form(),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
         with db.tx(True) as c:c.execute("UPDATE tenants SET poll_gap_at=NULL WHERE id=? AND poll_gap_at=?",(tid,gap_at))
         return RedirectResponse(f"/studio/{tid}#inbox",303)
     @app.post("/studio/{tid}/inbox/{eid}/review")
-    def inbox_reviewed(tid:int,eid:int,csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token)
+    def inbox_reviewed(tid:int,eid:int,csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
         with db.tx(True) as c:
             if not c.execute("UPDATE inbox SET done=3 WHERE tenant_id=? AND id=? AND done=2",(tid,eid)).rowcount:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#inbox",303)
     @app.post("/studio/{tid}/outbox/{eid}/review")
-    def outbox_reviewed(tid:int,eid:int,confirmed:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token)
+    def outbox_reviewed(tid:int,eid:int,confirmed:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
         if confirmed!=1:raise HTTPException(400,"Подтвердите ручную обработку")
         with db.tx(True) as c:
             if not c.execute("UPDATE outbox SET sent=2 WHERE tenant_id=? AND id=? AND sent=0 AND attempts>0 AND retry_at>?",(tid,eid,stamp(utcnow()))).rowcount:raise HTTPException(409,"Сообщение уже отправлено или повторяется. Обновите страницу.")
         return RedirectResponse(f"/studio/{tid}#inbox",303)
     @app.post("/studio/{tid}/resume")
-    def resume(tid:int,peer:int=Form(),csrf_token:str=Form(),_=Depends(admin)):
-        check(csrf_token)
+    def resume(tid:int,peer:int=Form(),csrf_token:str=Form(),_=Depends(studio_access)):
+        check(csrf_token,_)
         with db.tx(True) as c:
             c.execute("DELETE FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer))
             c.execute("DELETE FROM attention WHERE tenant_id=? AND peer=?",(tid,peer))
         return redirect(tid)
+    master.install_routes(app,db,admin,check,hidden,public_only)
     return app
+
+def create_public_app():
+    return create_app(start_workers=False,public_only=True)

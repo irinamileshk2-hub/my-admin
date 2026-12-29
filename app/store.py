@@ -13,11 +13,28 @@ CREATE TABLE IF NOT EXISTS tenants (
  id INTEGER PRIMARY KEY, group_id INTEGER UNIQUE NOT NULL, name TEXT NOT NULL,
  token TEXT NOT NULL DEFAULT '', owner_id INTEGER NOT NULL DEFAULT 0,
  timezone TEXT NOT NULL, hours TEXT NOT NULL, faq TEXT NOT NULL DEFAULT '',
- enabled INTEGER NOT NULL DEFAULT 1, cursor TEXT, poll_gap_at TEXT
+ enabled INTEGER NOT NULL DEFAULT 1, cursor TEXT, poll_gap_at TEXT, last_poll_at TEXT
 );
 CREATE TABLE IF NOT EXISTS onboarding (
  id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('pilot','test')),
  profile TEXT NOT NULL, created TEXT NOT NULL, tenant_id INTEGER UNIQUE REFERENCES tenants(id)
+);
+CREATE TABLE IF NOT EXISTS master_accounts (
+ id INTEGER PRIMARY KEY, draft_id INTEGER UNIQUE NOT NULL REFERENCES onboarding(id),
+ login TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+ vk_group TEXT NOT NULL DEFAULT '', vk_profile TEXT NOT NULL DEFAULT '',
+ created TEXT NOT NULL, training_step INTEGER NOT NULL DEFAULT 0,
+ notification_checked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS master_invites (
+ id INTEGER PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('pilot','test')),
+ purpose TEXT NOT NULL CHECK(purpose IN ('new','activate','reset')), label TEXT NOT NULL DEFAULT '',
+ draft_id INTEGER REFERENCES onboarding(id), created TEXT NOT NULL, expires TEXT NOT NULL,
+ used_at TEXT, revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS master_sessions (
+ token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES master_accounts(id),
+ csrf TEXT NOT NULL, expires TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS services (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
@@ -82,7 +99,7 @@ CREATE TABLE IF NOT EXISTS metrics (
 # Additive migrations keep the previous release compatible with existing data.
 ADDITIONS={
     "appointments":{"created":"TEXT","client_name":"TEXT NOT NULL DEFAULT ''"},
-    "tenants":{"poll_gap_at":"TEXT"},
+    "tenants":{"poll_gap_at":"TEXT","last_poll_at":"TEXT"},
     "inbox":{"attempts":"INTEGER NOT NULL DEFAULT 0","retry_at":"TEXT NOT NULL DEFAULT ''","last_error":"TEXT","received":"TEXT"},
     "outbox":{"last_error":"TEXT","queued":"TEXT"},
 }
@@ -92,6 +109,7 @@ QUEUE_INDEXES=(
     "CREATE INDEX IF NOT EXISTS outbox_peer ON outbox(tenant_id,peer,sent,id)",
     "CREATE INDEX IF NOT EXISTS history_peer ON history(tenant_id,peer,id)",
     "CREATE INDEX IF NOT EXISTS metrics_tenant ON metrics(tenant_id,id)",
+    "CREATE INDEX IF NOT EXISTS master_session_account ON master_sessions(account_id)",
 )
 
 def utcnow():

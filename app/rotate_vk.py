@@ -8,8 +8,9 @@ def rotate(db, group_id, key):
     if not key or any(ch.isspace() for ch in key):
         raise ValueError("VK key must be non-empty and contain no spaces")
     with db.tx(True) as c:
+        c.execute("UPDATE master_accounts SET notification_checked=0 WHERE draft_id IN (SELECT o.id FROM onboarding o JOIN tenants t ON t.id=o.tenant_id WHERE t.group_id=? AND t.token<>?)",(group_id,key))
         result=c.execute("""UPDATE tenants SET
-            cursor=CASE WHEN token<>? THEN NULL ELSE cursor END,
+            last_poll_at=NULL,cursor=CASE WHEN token<>? THEN NULL ELSE cursor END,
             token=? WHERE group_id=?""",(key,key,group_id))
         if result.rowcount!=1:
             raise ValueError("Demo community not found")

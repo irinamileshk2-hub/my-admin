@@ -5,7 +5,8 @@ param(
     [switch]$ConfigureVk,
     [switch]$ConfigureLlm,
     [switch]$ConfigureReporter,
-    [switch]$LiveTest
+    [switch]$LiveTest,
+    [string]$PublicUrl = ""
 )
 $ErrorActionPreference = "Stop"
 $Target = "$SshUser@$Server"
@@ -16,8 +17,8 @@ function Run-Native {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed: $LASTEXITCODE" }
 }
 if ($TunnelOnly) {
-    Write-Host "Open http://127.0.0.1:8790 (login admin). Keep this window open."
-    Run-Native ssh ($SshOptions + @("-o", "ExitOnForwardFailure=yes", "-N", "-L", "8790:127.0.0.1:8790", $Target))
+    Write-Host "Open http://127.0.0.1:8790 (login admin). Master website: http://127.0.0.1:8791 (HTTPS proxy needed for actual invites). Keep this window open."
+    Run-Native ssh ($SshOptions + @("-o", "ExitOnForwardFailure=yes", "-N", "-L", "8790:127.0.0.1:8790", "-L", "8791:127.0.0.1:8791", $Target))
     return
 }
 $Repo = Split-Path $PSScriptRoot -Parent
@@ -67,6 +68,10 @@ try {
         Run-Native scp ($SshOptions + @($VkFile, "${Target}:${RemoteTmp}/vk.key"))
     }
     $Patch = @()
+    if ($PublicUrl) {
+        if ($PublicUrl -notmatch '^https://[a-zA-Z0-9.-]+\.[a-zA-Z0-9-]+/?$') { throw "PublicUrl must be an HTTPS domain without path" }
+        $Patch += ("PUBLIC_BASE_URL=" + $PublicUrl.TrimEnd('/'))
+    }
     if ($ConfigureLlm) {
         $Provider = Read-Host "Provider: 1 DeepSeek, 2 Yandex AI Studio, 3 OpenAI (Enter = DeepSeek)"
         if ($Provider -eq "2") {

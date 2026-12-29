@@ -65,8 +65,8 @@ def receive(db,t,updates,cursor,gap=False):
             raw=json.dumps(event)
             key=event.get("event_id") or (f"{event['type']}:{peer}:{mid}" if mid else hashlib.sha256(raw.encode()).hexdigest())
             c.execute("INSERT INTO inbox(tenant_id,event_key,event,received) VALUES(?,?,?,?) ON CONFLICT(tenant_id,event_key) DO NOTHING",(t["id"],str(key),raw,stamp(utcnow())))
-        c.execute("UPDATE tenants SET cursor=?,poll_gap_at=CASE WHEN ?=1 THEN ? ELSE poll_gap_at END WHERE id=?",
-                  (str(cursor),int(gap),stamp(utcnow()),t["id"]))
+        c.execute("UPDATE tenants SET cursor=?,last_poll_at=?,poll_gap_at=CASE WHEN ?=1 THEN ? ELSE poll_gap_at END WHERE id=?",
+                  (str(cursor),stamp(utcnow()),int(gap),stamp(utcnow()),t["id"]))
     return True
 
 def inbox_failure(db,t,row,exc,peer):
@@ -234,7 +234,7 @@ class Workers:
                     elif data.get("failed"):
                         if data["failed"]==3:
                             with self.db.tx(True) as c:
-                                c.execute("UPDATE tenants SET cursor=NULL,poll_gap_at=? WHERE id=? AND token=? AND enabled=1",(stamp(utcnow()),tid,t["token"]))
+                                c.execute("UPDATE tenants SET cursor=NULL,last_poll_at=NULL,poll_gap_at=? WHERE id=? AND token=? AND enabled=1",(stamp(utcnow()),tid,t["token"]))
                         server=None
                     else:
                         if receive(self.db,t,data.get("updates",[]),data["ts"]):

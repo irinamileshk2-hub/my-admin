@@ -27,6 +27,7 @@ trap - EXIT
 # The old app is stopped before migration; the SQLite volume is kept untouched.
 old_container="$(docker compose ps -q app || true)"
 old_image=""
+old_public="$(docker compose ps -q public || true)"
 if [ -n "$old_container" ]; then
   old_image="$(docker inspect --format '{{.Image}}' "$old_container")"
 fi
@@ -39,12 +40,20 @@ rollback() {
     if [ -n "${MY_ADMIN_PREVIOUS_ENV:-}" ] && [ -s "$MY_ADMIN_PREVIOUS_ENV" ]; then
       install -m 600 "$MY_ADMIN_PREVIOUS_ENV" .env
     fi
-    docker tag "$old_image" my-admin-app:latest && docker compose up -d --no-build --force-recreate --wait --wait-timeout 120 app && echo MY_ADMIN_ROLLBACK_OK || echo MY_ADMIN_ROLLBACK_FAILED
+    if docker tag "$old_image" my-admin-app:latest && docker compose up -d --no-build --force-recreate --wait --wait-timeout 120 app; then
+      if [ -n "$old_public" ]; then
+        docker compose up -d --no-build --force-recreate --wait --wait-timeout 120 public && echo MY_ADMIN_ROLLBACK_OK || echo MY_ADMIN_PUBLIC_ROLLBACK_FAILED
+      else
+        docker compose stop public && echo MY_ADMIN_ROLLBACK_OK || echo MY_ADMIN_PUBLIC_ROLLBACK_FAILED
+      fi
+    else
+      echo MY_ADMIN_ROLLBACK_FAILED
+    fi
   fi
   exit "$rc"
 }
 trap rollback ERR
-docker compose stop app
+docker compose stop app public
 docker compose run --rm --no-deps app python -m app.migrate
 docker compose run --rm -T --no-deps app python -m app.seed
 if [ -n "${1:-}" ]; then
@@ -52,6 +61,8 @@ if [ -n "${1:-}" ]; then
   rm -f "$1"
 fi
 docker compose up -d --wait --wait-timeout 120 app
+docker compose up -d --no-build --wait --wait-timeout 120 public
+echo MY_ADMIN_PUBLIC_LOCAL_OK
 trap - ERR
 bash scripts/install-backup-timer.sh || echo MY_ADMIN_BACKUP_TIMER_REQUIRES_ATTENTION
 docker compose exec -T app python -m app.probe || echo EXTERNAL_PROBE_REQUIRES_ATTENTION
