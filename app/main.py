@@ -1,5 +1,4 @@
 """Mobile-friendly operator console, restricted to SSH tunnel for the pilot."""
-import html
 import json
 import os
 import secrets
@@ -15,11 +14,7 @@ from .agent import Agent, dialog_link
 from .vk import Workers, diagnose
 from .reporter import run as run_reporter
 
-def e(s):return html.escape(str(s),quote=True)
-def page(title,body):
-    return HTMLResponse(f"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{e(title)} · Мой администратор</title><style>
-    *{{box-sizing:border-box}}body{{font:16px system-ui;color:#242f29;background:#f5f6f3;margin:0}}header{{padding:18px 5%;background:#1d4338;color:white;font-weight:650;letter-spacing:.2px}}main{{max-width:1000px;margin:auto;padding:24px 16px}}a{{color:#1c6c53}}section{{background:white;border:1px solid #dce2db;padding:20px;border-radius:14px;margin-bottom:16px}}h1{{font-size:28px;margin:0 0 20px}}h2{{font-size:19px;margin-top:0}}label{{display:block;margin-top:12px;font-size:14px}}input,textarea,button{{font:inherit;padding:10px 12px;border:1px solid #cbd5cb;border-radius:8px;width:100%;margin:5px 0}}button{{background:#1d674c;color:white;border:0;cursor:pointer}}textarea{{min-height:90px}}table{{width:100%;border-collapse:collapse}}td,th{{text-align:left;padding:9px 5px;border-bottom:1px solid #eee}}small{{color:#68776e}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}}.pill{{color:#1d674c;font-weight:600}}.scroll{{overflow:auto}}.row{{display:flex;gap:10px;align-items:center}}.row input{{min-width:0}}a{{overflow-wrap:anywhere}}</style><header>Мой администратор</header><main>{body}</main></html>""")
+from .ui import e, page, calendar, services_panel, hours_panel
 
 def create_app(db=None, start_workers=True):
     db=db or Store.runtime()
@@ -58,49 +53,77 @@ def create_app(db=None, start_workers=True):
         except Exception:raise HTTPException(400,"Проверьте данные и уникальность группы")
         return redirect(tid)
     @app.get("/studio/{tid}",response_class=HTMLResponse)
-    def studio(tid:int,_=Depends(admin)):
+    def studio(tid:int,week:str="",_=Depends(admin)):
         try:t=db.tenant(tid)
         except ValueError:raise HTTPException(404)
-        services=db.services(tid)
-        srows="".join(f'<tr><td>{e(s["name"])}</td><td>{s["price"]} ₽</td><td>{s["minutes"]} мин.</td></tr>' for s in services)
-        bookings=db.rows("SELECT * FROM appointments WHERE tenant_id=? AND active=1 ORDER BY start DESC LIMIT 100",(tid,))
-        b_rows="".join(f'<tr><td>{e(local_label(t,parse_dt(b["start"])))}</td><td>{e(b["service_name"])}</td><td>{b["price"]} ₽</td><td>VK {b["peer"]}</td></tr>' for b in bookings)
         hand=db.rows("""SELECT peer,reason FROM attention WHERE tenant_id=?
             UNION ALL SELECT peer,'Ручное обслуживание' AS reason FROM handoff h
             WHERE tenant_id=? AND NOT EXISTS(SELECT 1 FROM attention a WHERE a.tenant_id=h.tenant_id AND a.peer=h.peer)""",(tid,tid))
-        hrows="".join(f'<form method="post" action="/studio/{tid}/resume">{hidden()}<input type="hidden" name="peer" value="{h["peer"]}"><a href="{e(dialog_link(t["group_id"],h["peer"]))}">Открыть диалог VK {h["peer"]}</a> · {e(h["reason"])} <button>Обработано / возобновить AI</button></form>' for h in hand)
-        days=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]; hours=json.loads(t["hours"])
-        hours_html="".join(f'<label>{day}<div class="row"><input type="time" name="start{i}" value="{e(hours.get(str(i),["",""])[0])}"><input type="time" name="end{i}" value="{e(hours.get(str(i),["",""])[1])}"></div></label>' for i,day in enumerate(days))
+        hrows="".join(f'<form class="attention" method="post" action="/studio/{tid}/resume">{hidden()}<input type="hidden" name="peer" value="{h["peer"]}"><div><a href="{e(dialog_link(t["group_id"],h["peer"]))}">Диалог VK {h["peer"]}</a><br><small>{e(h["reason"])}</small></div><button class="secondary">Обработано / возобновить AI</button></form>' for h in hand)
         stats=db.rows("SELECT count(*) calls,coalesce(sum(input),0) inp,coalesce(sum(output),0) output_tokens,coalesce(sum(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END),0) errors FROM metrics WHERE tenant_id=?",(tid,))[0]
         queue=db.rows("SELECT count(*) n FROM outbox WHERE tenant_id=? AND sent=0",(tid,))[0]["n"]
         recent=db.rows("SELECT created,model,error,elapsed,input,output FROM metrics WHERE tenant_id=? ORDER BY id DESC LIMIT 10",(tid,))
         diagnostics="".join(f'<tr><td>{e(r["created"])}</td><td>{e(r["model"])}</td><td>{e(r["error"] or "Успех")}</td><td>{r["elapsed"]:.1f} с</td><td>{r["input"] or 0}/{r["output"] or 0}</td></tr>' for r in recent)
-        body=f'''<p><a href="/">← Все клиенты</a></p><h1>{e(t["name"])}</h1>
-        <section><b>{e(workers.status.get(tid,"Ожидание подключения" if t["token"] else "Введите ключ VK"))}</b> · VK {t["group_id"]}<p><a href="https://vk.ru/club{t["group_id"]}">Открыть группу</a> · <a href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту</a></p><form method="post" action="/studio/{tid}/vk-check">{hidden()}<button>Проверить подключение VK</button><label><input style="width:auto" type="checkbox" name="configure" value="1"> Также включить Long Poll и события сообщений автоматически</label></form><p>Вызовов AI: {stats["calls"]} · ошибок: {stats["errors"]} · токены: {stats["inp"]} / {stats["output_tokens"]} · ожидают отправки: {queue}</p></section>
-        <section><h2>Последние вызовы AI</h2><div class="scroll"><table><tr><th>Время UTC</th><th>Модель</th><th>Результат</th><th>Время</th><th>Токены</th></tr>{diagnostics}</table></div></section>
-        <section><h2>Записи</h2><div class="scroll"><table><tr><th>Время</th><th>Услуга</th><th>Цена</th><th>Клиент</th></tr>{b_rows}</table></div>{'' if bookings else '<p>Записей пока нет.</p>'}</section>
-        <div class="grid"><section><h2>Услуги</h2><table>{srows}</table><form method="post" action="/studio/{tid}/service">{hidden()}<label>Название (совпадение обновит цену и длительность)<input name="name" required></label><label>Цена, ₽<input name="price" type="number" min="0" required></label><label>Длительность, мин.<input name="minutes" type="number" min="15" max="720" value="90"></label><button>Сохранить услугу</button></form></section>
-        <section><h2>Расписание</h2><form method="post" action="/studio/{tid}/hours">{hidden()}<small>Пустые интервалы — выходные</small>{hours_html}<button>Сохранить</button></form></section></div>
-        <section><h2>Подключение VK и база знаний</h2><form method="post" action="/studio/{tid}/settings">{hidden()}<label>Ключ VK (оставьте пустым, чтобы сохранить прежний)<input name="token" type="password" autocomplete="off"></label><label>VK ID владельца<input name="owner_id" type="number" value="{t["owner_id"]}"></label><label>Информация для AI<textarea name="faq">{e(t["faq"])}</textarea></label><label><input style="width:auto" type="checkbox" name="enabled" value="1" {"checked" if t["enabled"] else ""}> Бот включён</label><button>Сохранить</button></form></section>
-        <section><h2>Диалоги, требующие внимания</h2>{hrows or "Нет"}<p><a href="/studio/{tid}/dialogs">Поиск по истории диалогов</a></p></section>'''
+        status=workers.status.get(tid,"Ожидание подключения" if t["token"] else "Введите ключ VK") if t["enabled"] else "Бот отключён"
+        body=f"""<div class="topline"><div><h1>{e(t["name"])}</h1><small>VK {t["group_id"]} · {e(t["timezone"])}</small></div><div class="row"><span class="pill {'off' if status!='Подключён' else ''}">{e(status)}</span><a class="btn secondary" href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту ↗</a></div></div>
+        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="#knowledge">База знаний</a><a href="#vk">Подключение VK</a><a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
+        {calendar(db,t,week)}
+        <div class="colflow">{services_panel(db,t,hidden())}{hours_panel(t,hidden())}</div>
+        <div class="colflow"><section id="knowledge"><div class="sectionhead"><h2>База знаний</h2></div><p class="muted">Адрес, как добраться, условия записи и отмены, способы оплаты, частые вопросы. Бот использует этот текст в ответах клиентам.</p>
+        <form method="post" action="/studio/{tid}/faq">{hidden()}<label>Информация о студии<textarea name="faq" placeholder="Например: работаем по предварительной записи. Адрес...">{e(t["faq"])}</textarea></label><div class="formfoot"><small>Цены берутся из каталога услуг.</small><button>Сохранить знания</button></div></form></section>
+        <section id="vk"><div class="sectionhead"><h2>Подключение VK</h2><a href="https://vk.ru/club{t["group_id"]}">Открыть группу ↗</a></div>
+        <form method="post" action="/studio/{tid}/vk-settings">{hidden()}<label>Ключ VK (пустое поле сохранит прежний)<input name="token" type="password" autocomplete="off" placeholder="{'Ключ сохранён' if t['token'] else 'Введите ключ сообщества'}"></label><label>VK ID владельца<input name="owner_id" type="number" min="0" value="{t["owner_id"]}"></label><label class="checkline"><input type="checkbox" name="enabled" value="1" {"checked" if t["enabled"] else ""}>Бот включён</label><div class="formfoot"><button>Сохранить подключение</button></div></form>
+        <form method="post" action="/studio/{tid}/vk-check">{hidden()}<label class="checkline"><input type="checkbox" name="configure" value="1">Настроить Long Poll автоматически</label><div class="formfoot"><button class="secondary">Проверить подключение VK</button></div></form></section></div>
+        <section id="inbox"><div class="sectionhead"><h2>Диалоги, требующие внимания</h2><a class="btn secondary" href="/studio/{tid}/dialogs">История и поиск</a></div>{hrows or '<p class="muted">Нет необработанных вопросов.</p>'}</section>
+        <section><details><summary>Техническая диагностика</summary><p class="muted">Вызовов AI: {stats["calls"]} · ошибок: {stats["errors"]} · токены: {stats["inp"]} / {stats["output_tokens"]} · ожидают отправки: {queue}</p><div class="scroll"><table><tr><th>Время UTC</th><th>Модель</th><th>Результат</th><th>Время</th><th>Токены</th></tr>{diagnostics}</table></div></details></section>"""
         return page(t["name"],body)
     @app.post("/studio/{tid}/service")
     def service(tid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)
         try:db.service(tid,name,price,minutes)
         except Exception:raise HTTPException(400,"Проверьте название, цену и длительность")
-        return redirect(tid)
+        return RedirectResponse(f"/studio/{tid}#services",303)
+    @app.post("/studio/{tid}/service/{sid}")
+    def edit_service(tid:int,sid:int,name:str=Form(),price:int=Form(),minutes:int=Form(),active:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token)
+        if not name.strip() or price<0 or not 15<=minutes<=720 or active not in (0,1):raise HTTPException(400,"Проверьте услугу")
+        try:
+            with db.tx(True) as c:
+                changed=c.execute("UPDATE services SET name=?,price=?,minutes=?,active=? WHERE id=? AND tenant_id=?",
+                                  (name.strip(),price,minutes,active,sid,tid)).rowcount
+        except Exception:raise HTTPException(400,"Не удалось сохранить: проверьте название и значения")
+        if not changed:raise HTTPException(404)
+        return RedirectResponse(f"/studio/{tid}#services",303)
     @app.post("/studio/{tid}/hours")
     async def hours(tid:int,request:Request,_=Depends(admin)):
         form=await request.form();check(str(form.get("csrf_token","")))
-        h={}
-        for i in range(7):
-            a,b=form.get(f"start{i}"),form.get(f"end{i}")
-            if a or b:h[str(i)]=[str(a),str(b)]
-        try:validate_hours(h)
+        try:
+            if "hours_json" in form:h=json.loads(str(form["hours_json"]))
+            else:
+                h={}
+                for i in range(7):
+                    a,b=form.get(f"start{i}"),form.get(f"end{i}")
+                    if a or b:h[str(i)]=[str(a),str(b)]
+            validate_hours(h)
         except Exception:raise HTTPException(400,"Неправильный интервал")
-        with db.tx(True) as c:c.execute("UPDATE tenants SET hours=? WHERE id=?",(json.dumps(h),tid))
-        return redirect(tid)
+        with db.tx(True) as c:
+            if not c.execute("UPDATE tenants SET hours=? WHERE id=?",(json.dumps(h),tid)).rowcount:raise HTTPException(404)
+        return RedirectResponse(f"/studio/{tid}#hours",303)
+    @app.post("/studio/{tid}/faq")
+    def update_faq(tid:int,faq:str=Form(""),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token)
+        with db.tx(True) as c:
+            if not c.execute("UPDATE tenants SET faq=? WHERE id=?",(faq,tid)).rowcount:raise HTTPException(404)
+        return RedirectResponse(f"/studio/{tid}#knowledge",303)
+    @app.post("/studio/{tid}/vk-settings")
+    def update_vk(tid:int,token:str=Form(""),owner_id:int=Form(0),enabled:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token)
+        if owner_id<0 or enabled not in (0,1):raise HTTPException(400,"Проверьте настройки")
+        token=token.strip()
+        with db.tx(True) as c:
+            if not c.execute("UPDATE tenants SET cursor=CASE WHEN ?<>'' AND token<>? THEN NULL ELSE cursor END,token=CASE WHEN ?='' THEN token ELSE ? END,owner_id=?,enabled=? WHERE id=?",
+                 (token,token,token,token,owner_id,enabled,tid)).rowcount:raise HTTPException(404)
+        return RedirectResponse(f"/studio/{tid}#vk",303)
     @app.post("/studio/{tid}/settings")
     def settings(tid:int,token:str=Form(""),owner_id:int=Form(0),faq:str=Form(""),enabled:int=Form(0),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)

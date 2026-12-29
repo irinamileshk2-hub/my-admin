@@ -206,15 +206,13 @@ class Store:
             present = now or utcnow()
             if day < present.astimezone(tz).date() or day > present.astimezone(tz).date()+timedelta(days=60):
                 return []
-            bounds = work_window(t,day)
-            if not bounds: return []
-            start, stop = bounds
             result=[]
-            while start+timedelta(minutes=s["minutes"])<=stop:
-                end=start+timedelta(minutes=s["minutes"])
-                if start >= present and not collision(c,tid,start,end):
-                    result.append(start.isoformat(timespec="minutes"))
-                start += timedelta(minutes=30)
+            for start,stop in work_windows(t,day):
+                while start+timedelta(minutes=s["minutes"])<=stop:
+                    end=start+timedelta(minutes=s["minutes"])
+                    if start >= present and not collision(c,tid,start,end):
+                        result.append(start.isoformat(timespec="minutes"))
+                    start += timedelta(minutes=30)
             return result
 
     def propose(self, c, tid, peer, action):
@@ -295,24 +293,45 @@ class Store:
     def record(self,c,tid,peer,role,content):
         c.execute("INSERT INTO history(tenant_id,peer,role,content) VALUES(?,?,?,?)",(tid,peer,role,content))
 
-def validate_hours(hours):
-    if not isinstance(hours,dict): raise ValueError("Расписание должно быть объектом")
-    for day,pair in hours.items():
-        if day not in [str(i) for i in range(7)] or len(pair)!=2 or time.fromisoformat(pair[0])>=time.fromisoformat(pair[1]):
-            raise ValueError("Неверный рабочий интервал")
+def minute_of_day(value):
+    if value=="24:00":return 1440
+    t=time.fromisoformat(value)
+    if t.second or t.microsecond or t.tzinfo:raise ValueError("Неверное время")
+    return t.hour*60+t.minute
 
-def work_window(t,day):
-    pair=json.loads(t["hours"]).get(str(day.weekday()))
-    if not pair:return None
+def hour_label(minute):
+    return f"{minute//60:02}:{minute%60:02}"
+
+def intervals_for(hours,day):
+    raw=hours.get(str(day),[])
+    if not raw:return []
+    # Existing installations stored a single pair; support both representations.
+    return [raw] if isinstance(raw[0],str) else raw
+
+def validate_hours(hours):
+    if not isinstance(hours,dict):raise ValueError("Расписание должно быть объектом")
+    for day in hours:
+        if day not in [str(i) for i in range(7)]:raise ValueError("Неверный день")
+        raw=hours[day]
+        if not isinstance(raw,list):raise ValueError("Неверный интервал")
+        previous=-1
+        for pair in intervals_for(hours,day):
+            if not isinstance(pair,list) or len(pair)!=2:raise ValueError("Неверный интервал")
+            a,b=map(minute_of_day,pair)
+            if not 0<=a<b<=1440 or a<previous:raise ValueError("Интервалы пересекаются")
+            previous=b
+
+def work_windows(t,day):
     tz=ZoneInfo(t["timezone"])
-    return tuple(datetime.combine(day,time.fromisoformat(x),tz) for x in pair)
+    midnight=datetime.combine(day,time.min,tz)
+    return [(midnight+timedelta(minutes=minute_of_day(a)),midnight+timedelta(minutes=minute_of_day(b)))
+            for a,b in intervals_for(json.loads(t["hours"]),day.weekday())]
 
 def valid_window(t,start,end):
-    if start.tzinfo is None or end<=start or start<utcnow(): return False
+    if start.tzinfo is None or end<=start or start<utcnow():return False
     local=start.astimezone(ZoneInfo(t["timezone"]))
-    if local.date()>utcnow().astimezone(local.tzinfo).date()+timedelta(days=60): return False
-    bounds=work_window(t,local.date())
-    return bool(bounds and bounds[0]<=start and end<=bounds[1] and (start-bounds[0]).total_seconds()%1800==0)
+    if local.date()>utcnow().astimezone(local.tzinfo).date()+timedelta(days=60):return False
+    return any(a<=start and end<=b and (start-a).total_seconds()%1800==0 for a,b in work_windows(t,local.date()))
 
 def collision(c,tid,start,end,ignore=-1):
     a,b=stamp(start),stamp(end)

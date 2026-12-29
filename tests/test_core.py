@@ -283,6 +283,54 @@ class Core(unittest.TestCase):
         self.assertNotIn("studio_schedule",model.call_args.args[1])
         self.assertNotIn("Ресницы",json.dumps(ctx,ensure_ascii=False))
 
+    def test_numeric_time_guard_prevents_unrelated_time(self):
+        from app.agent import numeric_clock_matches
+        from datetime import datetime
+        tz=ZoneInfo("Asia/Krasnoyarsk")
+        proposed=datetime.fromisoformat(self.day+"T09:00+07:00")
+        self.assertFalse(numeric_clock_matches("давайте на 3",proposed,tz))
+        self.assertFalse(numeric_clock_matches("в 13:15",proposed,tz))
+        self.assertTrue(numeric_clock_matches("в 9",proposed,tz))
+        a=Agent(self.db,Mock(return_value=Decision(kind="book",service_id=self.sid,start=self.day+"T09:00+07:00")))
+        a.process(self.tid,1,"Давайте на 3","bad-time")
+        self.assertFalse(self.db.rows("SELECT * FROM pending"))
+        self.assertIn("Уточните",self.db.rows("SELECT body FROM outbox WHERE peer=1")[0]["body"])
+
+    def test_hours_intervals_and_web_editing(self):
+        import re
+        os.environ["ADMIN_PASSWORD"]="test-secret"
+        client=TestClient(create_app(self.db,False))
+        auth=("admin","test-secret")
+        page=client.get(f"/studio/{self.tid}?week={self.day}",auth=auth)
+        self.assertEqual(page.status_code,200)
+        self.assertIn("Календарь записей",page.text)
+        self.assertIn("База знаний",page.text)
+        self.assertEqual(page.text.count('class="hour-cell"'),336)
+        csrf=re.search(r'name="csrf_token" value="([^"]+)"',page.text).group(1)
+        h={str(i):[["09:00","12:00"],["14:00","19:00"]] for i in range(7)}
+        self.assertEqual(client.post(f"/studio/{self.tid}/hours",auth=auth,data={"hours_json":json.dumps(h),"csrf_token":csrf},follow_redirects=False).status_code,303)
+        slots=self.db.available(self.tid,self.sid,self.day)
+        self.assertIn(self.day+"T10:30+07:00",slots)
+        self.assertNotIn(self.day+"T11:00+07:00",slots)
+        self.assertNotIn(self.day+"T12:00+07:00",slots)
+        self.assertIn(self.day+"T14:00+07:00",slots)
+        self.assertFalse(self.confirm(self.tid,1,self.plan(self.tid,1,self.sid,self.day+"T11:30+07:00"))[1])
+        self.assertTrue(self.book(peer=1)[1])
+        data={"name":"Маникюр обновлённый","price":"2100","minutes":"60","active":"1","csrf_token":csrf}
+        self.assertEqual(client.post(f"/studio/{self.tid}/service/{self.sid}",auth=auth,data=data,follow_redirects=False).status_code,303)
+        self.assertEqual(self.db.services(self.tid)[0]["price"],2100)
+        self.assertEqual(self.active()[0]["price"],1800)
+        self.assertEqual(self.active()[0]["service_name"],"Маникюр")
+        self.assertEqual(client.post(f"/studio/{self.tid}/service/{self.sid2}",auth=auth,data=data,follow_redirects=False).status_code,404)
+        data.pop("active")
+        self.assertEqual(client.post(f"/studio/{self.tid}/service/{self.sid}",auth=auth,data=data,follow_redirects=False).status_code,303)
+        self.assertFalse(self.db.services(self.tid))
+        self.assertTrue(self.active())
+        self.assertIn("Маникюр",client.get(f"/studio/{self.tid}?week={self.day}",auth=auth).text)
+        client.post(f"/studio/{self.tid}/faq",auth=auth,data={"faq":"Новая информация","csrf_token":csrf})
+        client.post(f"/studio/{self.tid}/vk-settings",auth=auth,data={"enabled":1,"owner_id":999,"csrf_token":csrf})
+        self.assertEqual(self.db.tenant(self.tid)["faq"],"Новая информация")
+
     def test_provider_failure(self):
         a=Agent(self.db,Mock(side_effect=TimeoutError()))
         a.process(self.tid,1,"Привет","1")

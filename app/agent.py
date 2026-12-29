@@ -37,7 +37,7 @@ JSON: {"kind":"answer","answer":"текст","service_id":null,"day":null,"start
 Используй только реальные услуги и цены из данных. Не придумывай факты или время.
 calendar задаёт точные даты относительно текущего дня студии, НЕ относительно даты существующей записи. Для относительных дат передавай date_ref: today, tomorrow, day_after_tomorrow; программа вычислит дату. При переносе только времени на прежний день передавай booking_day. Для абсолютной даты или явно указанного дня календаря оставь date_ref=null. Для нескольких услуг можно указать отдельный date_ref в каждом элементе. Не прибавляй сутки к дате записи, когда клиент говорит «завтра».
 Если клиент спрашивает, можно ли записаться, и известны услуга и дата, обязательно kind=slots, service_id и day (YYYY-MM-DD), если конкретное время ещё не названо. Нельзя обещать наличие свободных мест ответом kind=answer: доступность проверяет программа. Если не хватает услуги или даты, уточни только недостающее.
-Если клиент выбрал конкретное время, kind=book, service_id и start (ISO 8601 с часовым поясом студии). Время должно точно соответствовать просьбе клиента, а не произвольному свободному слоту. При неоднозначном указании времени уточни час или время суток, прежде чем предложить подтверждение. Не сдвигай время самостоятельно. Даты и время в my_bookings уже приведены к часовому поясу студии.
+Если клиент выбрал конкретное время, kind=book, service_id и start (ISO 8601 с часовым поясом студии). Время должно точно соответствовать просьбе клиента, а не произвольному свободному слоту. При неоднозначном указании времени уточни час или время суток, прежде чем предложить подтверждение. Не сдвигай время самостоятельно. Число без минут обычно обозначает час суток, а не порядковый номер варианта в списке. Если конкретный час неясен, уточни. Даты и время в my_bookings уже приведены к часовому поясу студии.
 Если клиент просит записать сразу на несколько услуг с известным временем, kind=book_many, bookings — список объектов {"service_id":число,"start":"ISO 8601"} для всех услуг. Не игнорируй вторую услугу. Если нужны уточнения, ответь kind=answer, не создавай частичную запись.
 Отмена и перенос: kind=cancel или move, booking_id из my_bookings; для move также start. При переносе существующей записи сохраняй исходную услугу и дату, если клиент не просил их поменять. Если запись одна, не спрашивай повторно какую переносить. Если их несколько и неясно какую, уточни. Если нового времени нет — уточни его, не отменяй старую запись.
 Никогда не утверждай, что операция выполнена. Система сама попросит подтвердить и сообщит результат.
@@ -135,6 +135,26 @@ class Model:
             with self.store.tx(True) as c:
                 c.execute("INSERT INTO metrics(tenant_id,created,model,input,output,elapsed,error) VALUES(?,?,?,?,?,?,?)",
                     (tid,stamp(utcnow()),self.model,usage.get("prompt_tokens"),usage.get("completion_tokens"),time.monotonic()-started,error))
+
+def numeric_clock_matches(text,start,tz):
+    """A consistency guard for numeric clock notation, not a natural-language parser.
+    Multiple numbers may describe dates/old-new times; leave those to the model.
+    A single bare hour can be 12h or 24h notation. Never replace it with another hour.
+    """
+    clocks=re.findall(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)",text)
+    local=start.astimezone(tz)
+    if len(clocks)==1:
+        h,m=map(int,clocks[0])
+        if 0<=h<24 and 0<=m<60:return (local.hour,local.minute)==(h,m)
+    if clocks:return True
+    numbers=re.findall(r"(?<!\d)\d+(?!\d)",text)
+    if len(numbers)==1:
+        hour=int(numbers[0])
+        if 0<=hour<24:
+            options={hour}
+            if 1<=hour<=12:options.add((hour+12)%24)
+            return local.hour in options and local.minute==0
+    return True
 
 def resolve_dates(d,now,own):
     """Resolve the model's semantic relative-date references against the studio clock."""
@@ -259,7 +279,7 @@ class Agent:
         with self.db.tx(True) as c:
             if c.execute("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)).fetchone(): return
             c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(tid,peer))
-            try: body,kb,notify=self.act(c,t,peer,d,services,own,owner,now)
+            try: body,kb,notify=self.act(c,t,peer,d,services,own,owner,now,text)
             except (ValueError,TypeError,KeyError,OverflowError):
                 body,kb,notify="Не удалось однозначно определить действие. Уточните, пожалуйста, услугу и время.",None,False
             if failed:
@@ -285,7 +305,7 @@ class Agent:
         self.db.record(c,tid,peer,"owner_assistant" if owner else "assistant",body)
         self.db.enqueue(c,tid,peer,label+body,kb,f"reply:{tid}:{event_id}")
 
-    def act(self,c,t,peer,d,services,own,owner,now=None):
+    def act(self,c,t,peer,d,services,own,owner,now=None,text=""):
         now=now or utcnow().astimezone(ZoneInfo(t["timezone"]))
         d=resolve_dates(d,now,own)
         tid=t["id"]; kind=d.kind
@@ -337,6 +357,9 @@ class Agent:
         if kind in ("book","move"):
             if not s or not d.start:raise ValueError()
             start=parse_dt(d.start); end=start+timedelta(minutes=s["minutes"])
+            if start.tzinfo is None:raise ValueError()
+            if not numeric_clock_matches(text,start,now.tzinfo):
+                return "Уточните, пожалуйста, на какое именно время (часы и минуты) вас записать?",None,False
             old=next((a for a in own if a["id"]==d.booking_id and a["service_id"]==s["id"]),None) if kind=="move" else None
             if kind=="move" and not old:raise ValueError()
             if not valid_window(t,start,end) or collision(c,tid,start,end,old["id"] if old else -1):
