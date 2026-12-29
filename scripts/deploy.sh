@@ -29,3 +29,6 @@ docker compose exec -T app python -m app.probe || echo EXTERNAL_PROBE_REQUIRES_A
 docker compose exec -T app python -m app.reporter || echo PILOT_REPORT_REQUIRES_ATTENTION
 docker compose ps
 echo MY_ADMIN_INSTALL_OK
+if [ "${MY_ADMIN_LIVE_TEST:-0}" = 1 ]; then
+  docker compose exec -T app python -m app.acceptance || echo LIVE_ACCEPTANCE_REQUIRES_ATTENTION
+fi

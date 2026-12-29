@@ -93,7 +93,7 @@ def pilot_snapshot(db):
     return report
 
 def publish(report,token,issue=ISSUE):
-    title="Тестовый диалог: входящие, фактические ответы и решения." if issue==PILOT_ISSUE else "Только технические счётчики и коды ошибок."
+    title=("Тестовый диалог: входящие, фактические ответы и решения." if issue==PILOT_ISSUE else "Только технические счётчики и коды ошибок." if issue==ISSUE else "Автоматическая приёмка: синтетические сценарии.")
     # JSON string data may contain Markdown fences; a longer fence keeps them literal.
     data=json.dumps(report,ensure_ascii=False,indent=2)
     fence="`"*max(3,max((len(m.group())+1 for m in re.finditer(r"`+",data)),default=3))

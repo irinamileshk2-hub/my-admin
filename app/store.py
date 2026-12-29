@@ -230,6 +230,23 @@ class Store:
         t=c.execute("SELECT * FROM tenants WHERE id=?",(tid,)).fetchone()
         if not t or not t["enabled"]: return "Запись временно недоступна.",False
         if owner and (not t["owner_id"] or peer!=t["owner_id"]): return "Нет доступа.",False
+        if kind=="book_many":
+            items=a.get("items",[])
+            if not 2<=len(items)<=5:return "Некорректный набор записей.",False
+            checked=[]
+            for item in items:
+                s=c.execute("SELECT * FROM services WHERE tenant_id=? AND id=? AND active=1",(tid,item["service_id"])).fetchone()
+                if not s or s["price"]!=item["price"] or s["minutes"]!=item["minutes"]:
+                    return "Условия услуги изменились. Ни одна запись не создана.",False
+                start=parse_dt(item["start"]);end=start+timedelta(minutes=s["minutes"])
+                if (not valid_window(t,start,end) or collision(c,tid,start,end)
+                        or any(start<e and end>b for _,b,e in checked)):
+                    return "Одно из выбранных времён недоступно. Ни одна запись не создана.",False
+                checked.append((s,start,end))
+            for s,start,end in checked:
+                c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created)
+                    VALUES(?,?,?,?,?,?,?,?)""",(tid,peer,s["id"],s["name"],s["price"],stamp(start),stamp(end),stamp(utcnow())))
+            return "Вы записаны:\n"+"\n".join(f'{s["name"]}, {local_label(t,start)}, {s["price"]} ₽' for s,start,end in checked),True
         if kind in ("book","move"):
             s=c.execute("SELECT * FROM services WHERE tenant_id=? AND id=? AND active=1",(tid,a["service_id"])).fetchone()
             if not s or s["price"]!=a["price"] or s["minutes"]!=a["minutes"]:

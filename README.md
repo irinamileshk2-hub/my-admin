@@ -40,3 +40,5 @@ git clone https://github.com/irinamileshk2-hub/my-admin.git $Repo
 Тестовые диалоги: [issue #2](https://github.com/irinamileshk2-hub/my-admin/issues/2) автоматически обновляется существующим репортёром. Только диалог владельца демогруппы: входящие события, ответы/статус доставки, решения LLM после обновления, последний контекст, тестовые записи. Отчёт содержит последние 30 обращений (меньше при ограничении размера GitHub). Остальные клиенты не экспортируются.
 
 Установщик проверяет публикацию тестового диалога: `GITHUB_PILOT_DIALOGUE_PUBLISHED N` (N — число обращений). Повторить на VPS: `docker compose exec -T app python -m app.reporter`.
+
+Приёмка с реальной LLM: установщик `-LiveTest` либо `cd /opt/my-admin && docker compose exec -T app python -m app.acceptance`. 9 независимых сценариев, отдельная временная схема PostgreSQL, реальные вызовы выбранной модели, проверка состояния БД и очереди сообщений без отправки в VK. Результаты — [issue #3](https://github.com/irinamileshk2-hub/my-admin/issues/3).

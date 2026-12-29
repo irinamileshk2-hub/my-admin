@@ -187,6 +187,46 @@ class Core(unittest.TestCase):
         self.assertEqual(parse_dt(active[0]["start"]).astimezone(ZoneInfo("Asia/Krasnoyarsk")).hour,14)
         self.assertEqual(active[0]["service_name"],"Маникюр")
 
+    def test_handoff_does_not_silence_next_question(self):
+        a=Agent(self.db,Mock(side_effect=[Decision(kind="handoff"),Decision(kind="answer",answer="1800 ₽")]))
+        a.process(self.tid,1,"Неизвестный вопрос","handoff")
+        self.assertTrue(self.db.rows("SELECT * FROM attention"))
+        self.assertFalse(self.db.rows("SELECT * FROM handoff"))
+        a.process(self.tid,1,"Сколько стоит?","next")
+        self.assertIn("1800",self.db.rows("SELECT body FROM outbox WHERE peer=1 ORDER BY id DESC")[0]["body"])
+
+    def test_batch_atomic_and_conflict(self):
+        self.db.service(self.tid,"Педикюр",2200,90)
+        sid2=next(s["id"] for s in self.db.services(self.tid) if s["name"]=="Педикюр")
+        def decision(second):
+            return Decision(kind="book_many",bookings=[{"service_id":self.sid,"start":self.start},
+                          {"service_id":sid2,"start":self.day+"T"+second+"+07:00"}])
+        a=Agent(self.db,Mock(side_effect=[decision("11:00"),decision("12:00"),decision("12:00")]))
+        a.process(self.tid,1,"Две услуги","overlap")
+        self.assertFalse(self.db.rows("SELECT * FROM pending"))
+        self.assertFalse(self.active())
+        a.process(self.tid,1,"Две услуги без пересечения","ok")
+        nonce=self.db.rows("SELECT nonce FROM pending WHERE peer=1")[0]["nonce"]
+        # A second client books only the later slot while the first is deciding.
+        self.assertTrue(self.confirm(self.tid,2,self.plan(self.tid,2,sid2,self.day+"T12:00+07:00"))[1])
+        a.process(self.tid,1,"Подтвердить","race",{"confirm":nonce})
+        self.assertEqual(len(self.active()),1)
+        self.assertEqual(self.active()[0]["peer"],2)
+        with self.db.tx(True) as c:c.execute("UPDATE appointments SET active=0")
+        a.process(self.tid,1,"Две услуги","again")
+        nonce=self.db.rows("SELECT nonce FROM pending WHERE peer=1")[0]["nonce"]
+        a.process(self.tid,1,"Подтвердить","done",{"confirm":nonce})
+        self.assertEqual(len(self.active()),2)
+        self.assertTrue(all(r["peer"]==1 for r in self.active()))
+
+    def test_acceptance_harness_records_failures_without_live_api(self):
+        from app.acceptance import run_suite
+        report=run_suite(self.db,lambda db:Mock(return_value=Decision(kind="answer",answer="Некорректный ответ")))
+        self.assertEqual(report["total"],9)
+        self.assertLess(report["passed"],report["total"])
+        self.assertTrue(all(r["checks"] for r in report["scenarios"]))
+        self.assertFalse(next(r for r in report["scenarios"] if r["scenario"]=="Перенос")["passed"])
+
     def test_provider_failure(self):
         a=Agent(self.db,Mock(side_effect=TimeoutError()))
         a.process(self.tid,1,"Привет","1")

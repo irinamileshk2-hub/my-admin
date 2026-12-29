@@ -4,7 +4,8 @@ param(
     [switch]$TunnelOnly,
     [switch]$ConfigureVk,
     [switch]$ConfigureLlm,
-    [switch]$ConfigureReporter
+    [switch]$ConfigureReporter,
+    [switch]$LiveTest
 )
 $ErrorActionPreference = "Stop"
 $Target = "$SshUser@$Server"
@@ -98,7 +99,8 @@ try {
         Run-Native scp ($SshOptions + @($PatchFile, "${Target}:${RemoteTmp}/update.env"))
     }
     Run-Native scp ($SshOptions + @($Release, "${Target}:${RemoteTmp}/release.tar.gz"))
-    $Remote = "set -eu; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; python3 scripts/reuse_reporter.py /opt/my-admin/.env /opt/ai-team-verify.token || echo GITHUB_REPORTER_CHECK_FAILED; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key; else bash scripts/deploy.sh; fi; rm -rf $RemoteTmp"
+    $LiveFlag = if ($LiveTest) { "1" } else { "0" }
+    $Remote = "set -eu; export MY_ADMIN_LIVE_TEST=$LiveFlag; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; python3 scripts/reuse_reporter.py /opt/my-admin/.env /opt/ai-team-verify.token || echo GITHUB_REPORTER_CHECK_FAILED; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key; else bash scripts/deploy.sh; fi; rm -rf $RemoteTmp"
     Run-Native ssh ($SshOptions + @($Target, $Remote))
     $RemoteTmp = $null
     Write-Host "Login: admin. Password is shown below (do not share):"
