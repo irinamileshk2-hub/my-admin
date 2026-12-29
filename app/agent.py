@@ -37,6 +37,19 @@ class ModelError(RuntimeError):
     """Safe error summary: no request messages, response text, or credential values."""
     pass
 
+def request_error_category(response):
+    """Expose only fixed diagnostic labels, never the provider's raw error text."""
+    try:
+        err=response.json().get("error",{})
+        message=str(err.get("message","")).casefold()
+    except (AttributeError,ValueError,TypeError):return ""
+    if any(x in message for x in ("response_format","response format","json_schema","json schema","structured output","json_object")):return "response_format"
+    if any(x in message for x in ("modeluri","model uri","unknown model","invalid model","model not found","model is not","unsupported model","model does not")):return "model"
+    if any(x in message for x in ("folder","project")):return "project"
+    if any(x in message for x in ("max_tokens","max tokens","context length","too many tokens")):return "tokens"
+    if "messages" in message:return "messages"
+    return ""
+
 def model_error(exc):
     if isinstance(exc,ModelError):return str(exc)
     if isinstance(exc,httpx.HTTPStatusError):
@@ -51,7 +64,8 @@ def model_error(exc):
             value=err.get("code") or err.get("type")
             if isinstance(value,str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}",value):code=f" ({value})"
         except Exception:pass
-        return f"HTTP {status}: {hints.get(status,'ошибка API')}{code}"
+        category=request_error_category(exc.response)
+        return f"HTTP {status}: {hints.get(status,'ошибка API')}{code}"+(f" [reason={category}]" if category else "")
     if isinstance(exc,httpx.TimeoutException):return "TimeoutError: модель не ответила вовремя"
     if isinstance(exc,httpx.ConnectError):return "ConnectError: сервер не смог подключиться к API"
     if isinstance(exc,ValidationError):return "ValidationError: ответ не соответствует JSON-схеме"
@@ -65,6 +79,8 @@ class Model:
         self.key=os.getenv("LLM_API_KEY","")
         self.model=os.getenv("LLM_MODEL","deepseek-flash")
         self.project=os.getenv("LLM_PROJECT","")
+        self.yandex=self.url=="https://ai.api.cloud.yandex.net/v1"
+        self.yandex_format="json_object"
 
     def __call__(self,tid,context):
         started=time.monotonic()
@@ -78,14 +94,28 @@ class Model:
                     "response_format":{"type":"json_object"}}
             if self.url.startswith("https://api.deepseek.com"):
                 payload["thinking"]={"type":"disabled"}
-            if self.url.startswith("https://ai.api.cloud.yandex.net"):
-                # Structured schema is supported by the selected YandexGPT Pro model.
-                payload["response_format"]={"type":"json_schema","json_schema":{"name":"decision","schema":Decision.model_json_schema()}}
+            if self.yandex:
+                # The provider may reject Pydantic's nullable/default schema.
+                # JSON-mode plus local validation is sufficient for the action protocol.
+                if self.yandex_format=="text":payload.pop("response_format")
+                else:payload["response_format"]={"type":"json_object"}
             with httpx.Client(timeout=35) as client:
                 r=client.post(self.url+"/chat/completions",headers=headers,json=payload)
+                if (self.yandex and r.status_code==400 and "response_format" in payload
+                        and request_error_category(r) in ("","response_format")):
+                    # Only retry rejected requests, never quota/auth/billing failures.
+                    # The same model, prompt, credentials and local validation are retained.
+                    payload.pop("response_format")
+                    r=client.post(self.url+"/chat/completions",headers=headers,json=payload)
+                    if r.is_success:self.yandex_format="text"
                 r.raise_for_status()
                 data=r.json(); usage=data.get("usage") or {}
-                return Decision.model_validate_json(data["choices"][0]["message"]["content"])
+                content=data["choices"][0]["message"]["content"]
+                if self.yandex and isinstance(content,str):
+                    # Only accept an entire JSON object (optionally inside one Markdown fence).
+                    fenced=re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*",content,re.DOTALL|re.IGNORECASE)
+                    if fenced:content=fenced.group(1)
+                return Decision.model_validate_json(content)
         except Exception as exc:
             error=model_error(exc)
             raise ModelError(error) from None

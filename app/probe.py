@@ -14,7 +14,10 @@ def main():
     try:
         reply=Model(db)(t["id"],{"studio":"Тест","services":[{"id":1,"name":"Маникюр","price":1800,"minutes":90}],
                                 "message":"Сколько стоит маникюр?","history":[],"verified_owner":False})
-        print("LLM_PROBE_OK",reply.kind,reply.answer[:200])
+        if reply.kind!="answer" or "1800" not in "".join(reply.answer.split()):
+            print("LLM_PROBE_UNEXPECTED_ANSWER",reply.kind)
+            ok=False
+        else:print("LLM_PROBE_OK",reply.kind,reply.answer[:200])
     except Exception as exc:
         print("LLM_PROBE_FAILED",model_error(exc))
         ok=False

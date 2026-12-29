@@ -6,7 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -177,6 +177,56 @@ class Core(unittest.TestCase):
         self.assertIn("HTTP 401",result)
         self.assertNotIn(secret,result)
         self.assertNotIn("authentication_error",result)
+    def test_yandex_json_mode_and_plain_fallback(self):
+        import httpx
+        from app.agent import Model
+        calls=[]
+        def handler(request):
+            payload=json.loads(request.content)
+            calls.append(payload)
+            self.assertEqual(str(request.url),"https://ai.api.cloud.yandex.net/v1/chat/completions")
+            self.assertEqual(request.headers["OpenAI-Project"],"test-folder")
+            self.assertEqual(payload["model"],"gpt://test-folder/yandexgpt-5.1")
+            if "response_format" in payload:
+                self.assertEqual(payload["response_format"],{"type":"json_object"})
+                return httpx.Response(400,json={"error":{"message":"unsupported response_format"}})
+            return httpx.Response(200,json={"choices":[{"message":{"content":"```json\n{\"kind\":\"answer\",\"answer\":\"1800 ₽\"}\n```"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}})
+        client=httpx.Client(transport=httpx.MockTransport(handler))
+        env={"LLM_BASE_URL":"https://ai.api.cloud.yandex.net/v1","LLM_API_KEY":"fake","LLM_MODEL":"gpt://test-folder/yandexgpt-5.1","LLM_PROJECT":"test-folder"}
+        with patch.dict(os.environ,env),patch("app.agent.httpx.Client",return_value=client):
+            m=Model(self.db)
+            self.assertEqual(m(self.tid,{"message":"Сколько стоит?"}).answer,"1800 ₽")
+            self.assertEqual(m.yandex_format,"text")
+        with patch("app.agent.httpx.Client",return_value=httpx.Client(transport=httpx.MockTransport(handler))):
+            self.assertEqual(m(self.tid,{"message":"Еще?"}).answer,"1800 ₽")
+        self.assertEqual(len(calls),3)
+        self.assertNotIn("response_format",calls[2])
+        rows=self.db.rows("SELECT error,input,output FROM metrics")
+        self.assertEqual(len(rows),2)
+        self.assertTrue(all(r["error"] is None and r["input"]==10 and r["output"]==5 for r in rows))
+
+    def test_yandex_validation_and_error_classification(self):
+        import httpx
+        from app.agent import Model,ModelError
+        from app.reporter import snapshot
+        env={"LLM_BASE_URL":"https://ai.api.cloud.yandex.net/v1","LLM_API_KEY":"fake","LLM_MODEL":"gpt://test-folder/yandexgpt-5.1","LLM_PROJECT":"test-folder"}
+        for status,body,expected in [
+            (402,{"error":{"message":"balance exhausted"}},"HTTP 402"),
+            (400,{"error":{"message":"unknown model secret-value"}},"HTTP 400"),
+            (200,{"choices":[{"message":{"content":"{\"kind\":\"unknown\"}"}}]},"ValidationError"),
+        ]:
+            calls=[]
+            def handler(request):
+                calls.append(request)
+                return httpx.Response(status,json=body)
+            with patch.dict(os.environ,env),patch("app.agent.httpx.Client",return_value=httpx.Client(transport=httpx.MockTransport(handler))):
+                with self.assertRaisesRegex(ModelError,expected):Model(self.db)(self.tid,{"message":"Привет"})
+            self.assertEqual(len(calls),1)
+        report=json.dumps(snapshot(self.db))
+        self.assertIn("HTTP 400 (model)",report)
+        self.assertNotIn("secret-value",report)
+        self.assertNotIn("test-folder",report)
+
     def test_vk_rotation_does_not_change_other_tenant(self):
         from app.rotate_vk import rotate
         with self.db.tx(True) as c:

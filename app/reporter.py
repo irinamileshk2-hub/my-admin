@@ -13,7 +13,9 @@ log=logging.getLogger("my-admin")
 
 def safe_error(value):
     if not value:return "OK"
-    if re.match(r"^HTTP [1-5][0-9]{2}\b",value):return value[:8]
+    if re.match(r"^HTTP [1-5][0-9]{2}\b",value):
+        reason=re.search(r" \[reason=(response_format|model|project|tokens|messages)\]$",value)
+        return value[:8]+(f" ({reason.group(1)})" if reason else "")
     kind=value.split(":",1)[0]
     return kind if kind in {"MissingKey","TimeoutError","ConnectError","ValidationError","InvalidResponse","HTTPStatusError","ModelError"} else "OtherError"
 
