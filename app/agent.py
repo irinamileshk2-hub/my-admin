@@ -196,6 +196,10 @@ class Agent:
                 c.execute("""INSERT INTO attention(tenant_id,peer,reason,opened) VALUES(?,?,?,?)
                     ON CONFLICT(tenant_id,peer) DO UPDATE SET reason=excluded.reason,opened=excluded.opened""",
                     (tid,peer,failure or "Передано мастеру",stamp(utcnow())))
+            if demo:
+                c.execute("""INSERT INTO pilot_trace(tenant_id,event_key,peer,context,decision,error) VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(tenant_id,event_key) DO NOTHING""",
+                    (tid,event_id,peer,json.dumps(ctx,ensure_ascii=False),None if failed else d.model_dump_json(),failure or None))
             self.finish(c,t,peer,event_id,text,body,kb,owner,label)
             if notify:
                 note=("AI недоступен: "+failure+". " if failed else "")+"Нужен ответ: "+text[:1000]

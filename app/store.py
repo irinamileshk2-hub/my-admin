@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS outbox (
  dedup TEXT UNIQUE, sent INTEGER NOT NULL DEFAULT 0,
  attempts INTEGER NOT NULL DEFAULT 0, retry_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS pilot_trace (
+ tenant_id INTEGER NOT NULL REFERENCES tenants(id), event_key TEXT NOT NULL,
+ peer INTEGER NOT NULL, context TEXT NOT NULL, decision TEXT, error TEXT,
+ PRIMARY KEY(tenant_id,event_key)
+);
 CREATE TABLE IF NOT EXISTS metrics (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, created TEXT NOT NULL,
  model TEXT, input INTEGER, output INTEGER, elapsed REAL, error TEXT

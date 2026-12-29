@@ -9,6 +9,7 @@ import httpx
 from .store import stamp, utcnow
 
 ISSUE="https://api.github.com/repos/irinamileshk2-hub/my-admin/issues/1"
+PILOT_ISSUE=ISSUE.rsplit("/",1)[0]+"/2"
 log=logging.getLogger("my-admin")
 
 def safe_error(value):
@@ -39,17 +40,71 @@ def snapshot(db,workers=None):
             "messages_sent":db.rows("SELECT count(*) n FROM outbox WHERE sent=1")[0]["n"],
             "outbox_pending":db.rows("SELECT count(*) n FROM outbox WHERE sent=0")[0]["n"]}
 
-def publish(report,token):
-    body="Автоматическая диагностика VPS (UTC "+stamp(utcnow())+").\n\nТолько технические счётчики и коды ошибок.\n\n```json\n"+json.dumps(report,ensure_ascii=False,indent=2)+"\n```"
+def pilot_snapshot(db):
+    """Review only the configured demo owner's own incoming events and linked replies."""
+    group=int(os.getenv("DEMO_GROUP_ID","244643963"))
+    studios=db.rows("SELECT id,owner_id,timezone,faq,hours FROM tenants WHERE group_id=? AND owner_id>0",(group,))
+    if not studios:return {"status":"demo owner not configured"}
+    t=studios[0]; tid=t["id"]; peer=t["owner_id"]
+    events=[]
+    # The inbox retains incoming VK messages, including those not handled by the agent.
+    for row in db.rows("SELECT event_key,event,done FROM inbox WHERE tenant_id=? ORDER BY id DESC LIMIT 250",(tid,)):
+        try:
+            event=json.loads(row["event"])
+            msg=event["object"].get("message",event["object"])
+            if event.get("type")!="message_new" or msg.get("from_id")!=peer or msg.get("peer_id")!=peer:continue
+        except (TypeError,ValueError,KeyError,AttributeError):continue
+        entry={"at_unix":msg.get("date"),"incoming":str(msg.get("text") or "")[:4000],
+               "button_pressed":bool(msg.get("payload")),"processed":bool(row["done"])}
+        key=row["event_key"]
+        sent=db.rows("SELECT body,sent,attempts,keyboard FROM outbox WHERE tenant_id=? AND peer=? AND dedup IN (?,?) ORDER BY id",
+                     (tid,peer,f"reply:{tid}:{key}",f"owner:{tid}:{key}"))
+        entry["outgoing"]=[{"text":r["body"][:4000],"sent":bool(r["sent"]),"attempts":r["attempts"],"has_button":bool(r["keyboard"])} for r in sent]
+        traces=db.rows("SELECT context,decision,error FROM pilot_trace WHERE tenant_id=? AND peer=? AND event_key=?",(tid,peer,key))
+        if traces:
+            trace=traces[0]
+            entry["decision"]=json.loads(trace["decision"]) if trace["decision"] else None
+            if entry["decision"] and isinstance(entry["decision"].get("answer"),str):
+                entry["decision"]["answer"]=entry["decision"]["answer"][:4000]
+            entry["error"]=safe_error(trace["error"])
+            entry["context"]=json.loads(trace["context"])
+        events.append(entry)
+        if len(events)>=30:break
+    # Retain full context for the latest actual model invocation, not a copy for each turn.
+    latest=None
+    for entry in events:
+        ctx=entry.pop("context",None)
+        if ctx is not None and latest is None:latest=ctx
+    model_context=latest
+    report={"scope":"demo owner only","services":db.services(tid),"hours":json.loads(t["hours"]),
+            "timezone":t["timezone"],"faq":t["faq"],"latest_model_context":model_context,
+            "test_bookings":db.rows("""SELECT id,service_name,price,start,"end",active FROM appointments
+                WHERE tenant_id=? AND peer=? ORDER BY id DESC LIMIT 30""",(tid,peer)),
+            "turns":list(reversed(events))}
+    # GitHub issue bodies have a finite size. Drop oldest turns first, not new errors.
+    def size():return len(json.dumps(report,ensure_ascii=False,indent=2).encode("utf-8"))
+    if size()>45000:report["latest_model_context"]=None;report["context_omitted_due_to_size"]=True
+    while size()>45000 and len(report["turns"])>1:
+        report["turns"].pop(0);report["older_turns_omitted"]=True
+    if size()>45000:
+        report={"scope":"demo owner only","status":"report too large","turns":report["turns"][-1:]}
+    return report
+
+def publish(report,token,issue=ISSUE):
+    title="Тестовый диалог: входящие, фактические ответы и решения." if issue==PILOT_ISSUE else "Только технические счётчики и коды ошибок."
+    # JSON string data may contain Markdown fences; a longer fence keeps them literal.
+    data=json.dumps(report,ensure_ascii=False,indent=2)
+    fence="`"*max(3,max((len(m.group())+1 for m in re.finditer(r"`+",data)),default=3))
+    body="Автоматическая диагностика VPS (UTC "+stamp(utcnow())+").\n\n"+title+"\n\n"+fence+"json\n"+data+"\n"+fence
     with httpx.Client(timeout=15) as client:
-        r=client.patch(ISSUE,headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json",
+        r=client.patch(issue,headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json",
                       "X-GitHub-Api-Version":"2022-11-28"},json={"body":body})
         r.raise_for_status()
 
 def run(db,workers):
     token=os.getenv("GITHUB_REPORTER_TOKEN","")
     if not token:return
-    previous=None
+    previous=None; previous_pilot=None
     while not workers.stop.is_set():
         try:
             report=snapshot(db,workers)
@@ -58,4 +113,11 @@ def run(db,workers):
                 log.info("GITHUB_DIAGNOSTICS_PUBLISHED")
         except httpx.HTTPStatusError as exc:log.warning("GITHUB_DIAGNOSTICS_FAILED HTTP %s",exc.response.status_code)
         except Exception as exc:log.warning("GITHUB_DIAGNOSTICS_FAILED %s",type(exc).__name__)
+        try:
+            pilot=pilot_snapshot(db)
+            if pilot!=previous_pilot:
+                publish(pilot,token,PILOT_ISSUE);previous_pilot=pilot
+                log.info("GITHUB_PILOT_DIALOGUE_PUBLISHED")
+        except httpx.HTTPStatusError as exc:log.warning("GITHUB_PILOT_DIALOGUE_FAILED HTTP %s",exc.response.status_code)
+        except Exception as exc:log.warning("GITHUB_PILOT_DIALOGUE_FAILED %s",type(exc).__name__)
         workers.stop.wait(30 if previous is not None else 60)

@@ -227,6 +227,39 @@ class Core(unittest.TestCase):
         self.assertNotIn("secret-value",report)
         self.assertNotIn("test-folder",report)
 
+    def test_pilot_report_only_demo_owner_actual_delivery_and_decision(self):
+        from app.reporter import pilot_snapshot
+        demo=self.db.create(244643963,"Demo",owner_id=999,hours=self.hours)
+        self.db.service(demo,"Маникюр",1800,90)
+        t=self.db.tenant(demo)
+        def incoming(peer,key,body):
+            return {"type":"message_new","event_id":key,"object":{"message":{"from_id":peer,"peer_id":peer,"date":123,"text":body}}}
+        events=[incoming(999,"demo1","Сколько стоит?"),incoming(333,"other","Чужая переписка"),
+                incoming(999,"demo2","/мастер Что в расписании?")]
+        a=Agent(self.db,Mock(side_effect=[Decision(kind="answer",answer="1800 ₽"),
+                      Decision(kind="handoff"),Decision(kind="schedule")]))
+        receive(self.db,t,events,"1")
+        drain_inbox(self.db,a,t)
+        Agent(self.db,Mock(return_value=Decision(kind="answer",answer="Другой ответ"))).process(self.tid,999,"Другая студия","foreign",from_owner=True)
+        with self.db.tx(True) as c:
+            c.execute("UPDATE outbox SET sent=1 WHERE dedup=?",(f"reply:{demo}:demo1",))
+        report=pilot_snapshot(self.db)
+        self.assertEqual([r["incoming"] for r in report["turns"]],["Сколько стоит?","/мастер Что в расписании?"])
+        self.assertEqual(report["turns"][0]["decision"]["kind"],"answer")
+        self.assertIn("1800 ₽",report["turns"][0]["outgoing"][0]["text"])
+        self.assertTrue(report["turns"][0]["outgoing"][0]["sent"])
+        self.assertFalse(report["turns"][1]["outgoing"][0]["sent"])
+        self.assertTrue(report["latest_model_context"]["verified_owner"])
+        self.assertEqual(report["latest_model_context"]["message"],"Что в расписании?")
+        self.assertNotIn("Чужая переписка",json.dumps(report,ensure_ascii=False))
+        self.assertNotIn("Другая студия",json.dumps(report,ensure_ascii=False))
+        self.assertEqual(len(self.db.rows("SELECT * FROM pilot_trace")),2)
+        with self.db.tx(True) as c:c.execute("DELETE FROM pilot_trace")
+        historical=pilot_snapshot(self.db)
+        self.assertEqual(historical["turns"][0]["incoming"],"Сколько стоит?")
+        self.assertTrue(historical["turns"][0]["outgoing"][0]["sent"])
+        self.assertIsNone(historical["latest_model_context"])
+
     def test_vk_rotation_does_not_change_other_tenant(self):
         from app.rotate_vk import rotate
         with self.db.tx(True) as c:
