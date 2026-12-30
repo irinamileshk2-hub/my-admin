@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru" data-style="1">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Мой администратор · Пример записи</title>
+<style>
+*{box-sizing:border-box}body,h1,p{margin:0}body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+a{color:inherit;text-decoration:none}button{cursor:pointer;font:inherit;color:inherit}button:focus-visible,a:focus-visible{outline:3px solid currentColor;outline-offset:5px}
+:root{--bg:#f9f3e9;--ink:#4d2029;--accent:#8a3443;--paper:#fffdfa;--fill:#f2e4d8;--btn:#652032;--txt:white;--edge:#65203230;--radius:3px}
+header,main{width:min(1160px,90%);margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;min-height:82px;border-bottom:1px solid var(--edge);gap:10px}
+.logo{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:720;letter-spacing:-.04em}
+.mark{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--btn);color:var(--txt);font-size:21px}
+.login{font-size:14px;font-weight:600}main{display:grid;grid-template-columns:1.1fr 1fr;align-items:center;gap:5%;padding:clamp(44px,7vh,96px) 0 80px}
+main>*{min-width:0}.tag{font-size:12px;text-transform:uppercase;letter-spacing:.14em;font-weight:700;color:var(--accent)}
+h1{font:400 clamp(51px,6.7vw,95px)/.99 Georgia,serif;letter-spacing:-.062em;margin:25px 0}
+h1 span{display:block;color:var(--accent);font-style:italic}.desc{max-width:430px;font-size:clamp(16px,1.4vw,19px);line-height:1.55}
+.cta{display:inline-flex;gap:22px;align-items:center;justify-content:center;background:var(--btn);color:var(--txt);padding:16px 24px;border-radius:var(--radius);font-weight:650;margin-top:28px;transition:transform .2s}
+.cta:hover{transform:translateY(-2px)}.meta{font-size:13px;margin:12px 0 0}
+.stage{position:relative;isolation:isolate;display:grid;align-items:center;justify-items:center;padding:48px 7%}
+.panel{position:relative;background:var(--paper);border-radius:var(--radius);width:100%;max-width:410px;padding:24px;border:1px solid var(--edge);box-shadow:0 22px 60px #36142714}
+.top,.slots,.status{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.top{font-size:14px;border-bottom:1px solid var(--edge);padding-bottom:14px}.top small{font-size:12px}
+.bubbles{display:grid;gap:10px;margin:20px 0;font-size:15px}
+.bubbles p{padding:12px 15px;max-width:93%;width:fit-content;background:var(--fill);border-radius:16px 16px 16px 3px}
+.bubbles .answer{background:var(--btn);color:var(--txt);justify-self:end;border-radius:16px 16px 3px 16px}
+.choice{font-size:13px;font-weight:600}.slots{margin:8px 0 17px}
+.slots button{flex:1;border:1px solid var(--edge);border-radius:var(--radius);background:transparent;min-height:46px;font-weight:650}
+.slots button[aria-pressed=true]{background:var(--btn);color:var(--txt);border-color:transparent}
+.status{justify-content:start;border-top:1px solid var(--edge);padding-top:14px;font-size:14px}.status b{display:block}.tick{display:grid;place-items:center;background:var(--fill);width:36px;height:36px;flex:none;border-radius:50%;font-weight:700}
+nav{display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;margin:0 auto 24px;font-size:14px}
+nav a{padding:10px 16px;border-radius:26px;border:1px solid var(--edge)}nav a[aria-current]{color:var(--txt);background:var(--btn)}nav[hidden]{display:none}
+[data-style="1"] .stage:before{content:"";position:absolute;inset:0 6% 0 10%;border-radius:50% 50% 0 0;background:radial-gradient(ellipse at 20% 20%,#f6c5a6,transparent 54%),linear-gradient(150deg,#d18a76,#771c36);z-index:-1}
+[data-style="1"] .panel{transform:rotate(-2deg);margin-top:36px}
+[data-style="1"] .panel:before{content:"✳";position:absolute;right:-16px;top:-42px;font-size:64px;line-height:1;color:#ffd9ac;text-shadow:1px 2px 0 #7a3445}
+[data-style="1"] .status b{font:italic 22px Georgia,serif}
+[data-style="2"]{--bg:#f3f8ff;--paper:white;--ink:#112348;--accent:#1655cd;--btn:#1655cd;--fill:#e8f0fe;--edge:#14387827;--radius:16px}
+[data-style="2"] h1,[data-style="3"] h1,[data-style="4"] h1{font-family:system-ui,sans-serif;font-weight:760;font-size:clamp(46px,5.8vw,82px);line-height:1.03}
+[data-style="2"] h1 span,[data-style="3"] h1 span,[data-style="4"] h1 span{font-style:normal}
+[data-style="2"] .stage{grid-column:1;grid-row:1;background:radial-gradient(#b6cdee 1px,transparent 1.3px) center/17px 17px;border-radius:36px}
+[data-style="2"] .panel{border-radius:28px;box-shadow:0 24px 50px #1447a522}
+[data-style="2"] .top b:before{content:"";display:inline-block;width:9px;height:9px;background:#268260;border-radius:50%;margin-right:7px}
+[data-style="2"] .status{padding:15px;border:0;background:#e6f8f3;color:#0f5544;border-radius:14px}
+[data-style="2"] .tick{background:#16775e;color:white}
+[data-style="3"]{--bg:#131522;--paper:#23263a;--ink:#f6f4ff;--accent:#c5b4ff;--btn:#d0c1ff;--txt:#18162b;--fill:#383c54;--edge:#ffffff30;--radius:24px}
+[data-style="3"] body{background:radial-gradient(ellipse at 50% 60%,#393159,transparent 68%),var(--bg)}
+[data-style="3"] main{display:block;text-align:center;padding-top:38px}
+[data-style="3"] h1 span{display:inline}
+[data-style="3"] .desc{margin:auto;max-width:670px}
+[data-style="3"] .stage{padding:32px 0 0}
+[data-style="3"] .panel{max-width:940px;display:grid;grid-template-columns:1.25fr 1fr;text-align:left;align-items:center;gap:8px 32px}
+[data-style="3"] .top{grid-column:1/-1}
+[data-style="3"] .bubbles{grid-row:2/5}
+[data-style="3"] .slots{margin:0}
+[data-style="3"] .status{border:0;padding:0}
+[data-style="4"]{--bg:#fff6bd;--ink:#281440;--paper:#fffef7;--accent:#69175b;--btn:#311647;--txt:white;--fill:#f7d8ee;--edge:#311647;--radius:28px}
+[data-style="4"] .mark,[data-style="4"] .tick{background:#eb92c3;color:#311647;border:2px solid}
+[data-style="4"] h1 span{display:table;position:relative;isolation:isolate}
+[data-style="4"] h1 span:after{content:"";position:absolute;inset:65% -1% 0;background:#ffafd4;transform:rotate(-3deg);z-index:-1}
+[data-style="4"] .panel{border:2px solid;box-shadow:7px 8px 0;transform:rotate(2deg)}
+[data-style="4"] .stage:before{content:"";position:absolute;inset:0;background:#ffadd1;clip-path:polygon(50% 0%,61% 13%,78% 4%,82% 20%,100% 23%,93% 42%,100% 56%,88% 69%,93% 88%,74% 88%,60% 100%,45% 89%,25% 99%,20% 80%,0 75%,9% 54%,0 40%,14% 28%,16% 7%,36% 13%);z-index:-1}
+[data-style="4"] .cta{box-shadow:4px 5px 0 #db76aa}
+[data-style="4"] .status{border-top:2px dashed}
+@media(max-width:850px){
+ header{min-height:65px}.logo{font-size:16px;gap:6px}.login{font-size:13px}.mark{width:27px;height:27px;font-size:17px}
+ main{grid-template-columns:1fr;padding:36px 0;gap:30px;max-width:550px}
+ [data-style="2"] .stage{grid-column:auto;grid-row:auto}
+ .tag{font-size:10px;letter-spacing:.1em}
+ h1,[data-style="2"] h1,[data-style="3"] h1,[data-style="4"] h1{font-size:clamp(37px,10.6vw,61px);margin:17px 0}
+ [data-style="3"] h1 span{display:block}
+ .desc{font-size:16px}.cta{width:100%;margin-top:20px;padding:14px}.meta{text-align:center;font-size:12px}
+ .stage{padding:26px 4%}.panel{padding:16px;max-width:100%}
+ [data-style="3"] .panel{display:block}.bubbles{font-size:14px;margin:15px 0}.top{font-size:13px;flex-wrap:wrap}
+ [data-style="3"] .slots{margin:8px 0 16px}.status{font-size:13px}
+ nav a{padding:10px 14px}
+}
+@media(prefers-reduced-motion:reduce){.cta{transition:none}}
+</style>
+</head>
+<body>
+<header><a class="logo" href="https://productionai.ru/"><span class="mark">✓</span>Мой администратор</a><a class="login" href="https://productionai.ru/master/login">Кабинет ↗</a></header>
+<main>
+<div class="intro">
+<div class="tag">Для мастеров красоты · ВКонтакте</div>
+<h1>Руки заняты. <span>Запись идёт.</span></h1>
+<p class="desc">Пока вы работаете с клиентом, помощник в сообщениях группы отвечает на вопросы, предлагает свободное время и сообщает вам о записи.</p>
+<a class="cta" href="https://productionai.ru/#setup">Попробовать со своим прайсом <span aria-hidden="true">→</span></a>
+<p class="meta">Без регистрации и подключения группы</p>
+</div>
+<div class="stage">
+<section class="panel" aria-label="Пример переписки и уведомления">
+<div class="top"><b>Сообщения в VK</b><small>Учебный пример</small></div>
+<div class="bubbles"><p>Можно завтра на маникюр с покрытием?</p><p class="answer">Да, 1 800 ₽. Есть три свободных окна. Какое вам подходит?</p></div>
+<div class="choice">Выберите время в примере</div>
+<div class="slots"><button aria-pressed="false">10:00</button><button aria-pressed="true">14:00</button><button aria-pressed="false">17:30</button></div>
+<div class="status" role="status"><span class="tick">✓</span><div><b>Уведомление мастеру</b><span id="slot">Завтра, 14:00–15:30 · Маникюр</span></div></div>
+</section>
+</div>
+</main>
+<nav aria-label="Варианты первого экрана" hidden>
+<a href="/primer1">01</a><a href="/primer2">02</a><a href="/primer3">03</a><a href="/primer4">04</a>
+</nav>
+<script>
+const local=location.protocol==='file:';
+const nav=document.querySelector('nav');
+const links=Array.from(nav.querySelectorAll('a'));
+if(local||location.pathname==='/primers'){
+ nav.hidden=false;
+ document.body.prepend(nav);
+ nav.style.margin='14px auto 0';
+ links.forEach((a,i)=>a.href='#'+(i+1));
+ function show(){
+  const n=/^#[1-4]$/.test(location.hash)?Number(location.hash[1]):1;
+  document.documentElement.dataset.style=n;
+  links.forEach((a,i)=>{if(i+1===n)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
+ }
+ window.addEventListener('hashchange',show);show();
+}
+const slots=Array.from(document.querySelectorAll('.slots button'));
+slots.forEach((b,i)=>b.addEventListener('click',()=>{
+ slots.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+ document.getElementById('slot').textContent='Завтра, '+b.textContent+'–'+['11:30','15:30','19:00'][i]+' · Маникюр';
+}));
+</script></body></html>

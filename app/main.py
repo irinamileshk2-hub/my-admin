@@ -55,11 +55,13 @@ def create_app(db=None, start_workers=True, public_only=False):
         expected=a.csrf if a else csrf
         if not secrets.compare_digest(token.encode(),expected.encode()):raise HTTPException(403,"Обновите страницу")
     def hidden(a=None):return f'<input type="hidden" name="csrf_token" value="{a.csrf if a else csrf}">'
+    previews = {f"/primer{i}":str(i) for i in range(1,5)}
+    previews["/primers"]="1"
     @app.middleware("http")
     async def response_headers(request,call_next):
         # A separately exposed app never accepts operator credentials, even if supplied.
         path=request.url.path
-        if public_only and not (path in ("/","/health","/master","/request","/request/thanks") or path.startswith(("/join/","/master/","/studio/","/demo/"))):
+        if public_only and not (path in previews or path in ("/","/health","/master","/request","/request/thanks") or path.startswith(("/join/","/master/","/studio/","/demo/"))):
             response=Response(status_code=404)
         elif public_only and request.headers.get("content-length","").isdigit() and int(request.headers["content-length"])>160_000:
             response=Response("Слишком большой запрос",status_code=413)
@@ -401,6 +403,14 @@ def create_app(db=None, start_workers=True, public_only=False):
     if public_only:
         from . import demo
         demo.install(app)
+        from pathlib import Path
+        preview=Path(__file__).with_name("primer.html").read_text(encoding="utf-8")
+        def primer(request:Request):
+            variant=previews[request.url.path]
+            return HTMLResponse(preview.replace('data-style="1"',f'data-style="{variant}"',1),
+                                headers={"X-Robots-Tag":"noindex, nofollow"})
+        for path in previews:
+            app.add_api_route(path,primer,methods=["GET"],include_in_schema=False)
     master.install_routes(app,db,admin,check,hidden,public_only)
     return app
 

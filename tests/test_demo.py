@@ -96,3 +96,21 @@ class Demo(unittest.TestCase):
             self.assertFalse(db.rows("SELECT id FROM tenants"))
             self.assertFalse(db.rows("SELECT id FROM outbox"))
             self.assertEqual(TestClient(create_app(db,False)).post("/demo/start",json=self.profile).status_code,404)
+
+    def test_preview_variants(self):
+        from app.main import create_app
+        from app.store import Store
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            db=Store(folder+"/primary.sqlite")
+            site=TestClient(create_app(db,False,True))
+            for i in range(1,5):
+                response=site.get(f"/primer{i}")
+                self.assertEqual(response.status_code,200)
+                self.assertIn(f'<html lang="ru" data-style="{i}">',response.text)
+                self.assertIn("noindex",response.headers["X-Robots-Tag"])
+                self.assertIn('href="https://productionai.ru/#setup"',response.text)
+            self.assertEqual(site.get("/primers").status_code,200)
+            self.assertEqual(site.get("/primer5").status_code,404)
+            self.assertNotIn('data-style="1"',site.get("/").text)
+            self.assertEqual(TestClient(create_app(db,False)).get("/primer1").status_code,404)
