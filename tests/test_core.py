@@ -373,8 +373,15 @@ class Core(unittest.TestCase):
                 return Response(url,'{"status":"ok","db":true,"service":"my-admin-public"}')
             if url.endswith(("/master-admin/invites","/onboarding/new","/studio")):
                 raise HTTPError(url,404,"not found",None,None)
-            return Response(url.replace("http://","https://"),"Мой администратор")
+            if url.endswith("/master/login"):
+                return Response(url,'<form action="/master/login"><input type="password"></form>')
+            return Response(url.replace("http://","https://"),'Мой администратор <button id="quick">')
         self.assertTrue(check(host,open_url))
+        for missing in ["/","/master/login"]:
+            def old(url,timeout=7):
+                if url=="https://"+host+missing:return Response(url,"Мой администратор")
+                return open_url(url)
+            with self.assertRaises(ValueError):check(host,old)
         def incorrect(url,timeout=7):
             if url.endswith("/health"):return Response(url,'{"status":"ok","db":true,"service":"my-admin-operator"}')
             return open_url(url)

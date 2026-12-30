@@ -25,7 +25,12 @@ exit 1''',
 case "$*" in
   "compose ps --status running --services") echo public;;
   "network inspect my-admin-public-web") :;;
-  "ps --format {{.Names}} {{.Image}}") if [ "$SCENARIO" = npm ]; then echo "npm jc21/nginx-proxy-manager:latest"; fi;;
+  "ps -a --format {{.Names}} {{.Image}} {{.State}}")
+    case "$SCENARIO" in
+      npm) echo "npm jc21/nginx-proxy-manager:latest running";;
+      stopped) echo "npm jc21/nginx-proxy-manager:latest exited";;
+      multiple) echo "npm jc21/nginx-proxy-manager running"; echo "other jc21/nginx-proxy-manager running";;
+    esac;;
   inspect*) echo unrelated_network;;
   "network connect my-admin-public-web npm") :;;
   *"ps -aq caddy") :;;
@@ -69,3 +74,10 @@ esac'''
         self.assertIn("MY_ADMIN_PUBLIC_HTTPS_OK",out)
         self.assertNotIn("up -d caddy",calls)
         self.assertNotIn("network connect",calls)
+
+    def test_existing_inactive_or_ambiguous_proxies_are_not_replaced(self):
+        for scenario,marker in [("stopped","NPM_NOT_RUNNING"),("multiple","MULTIPLE_PROXIES")]:
+            out,calls=self.simulate(scenario)
+            self.assertIn(marker,out)
+            self.assertNotIn("network connect",calls)
+            self.assertNotIn("up -d caddy",calls)

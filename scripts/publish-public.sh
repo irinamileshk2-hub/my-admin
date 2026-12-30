@@ -33,9 +33,21 @@ then dns_ok=1; else echo MY_ADMIN_DNS_PENDING_OR_EXTRA_ADDRESSES; fi
 if [ "$dns_ok" = 1 ] && python3 app/public_probe.py "$domain"; then exit 0; fi
 
 # An existing Nginx Proxy Manager can reach only the isolated public network.
-mapfile -t proxies < <(docker ps --format '{{.Names}} {{.Image}}' | awk 'tolower($2) ~ /nginx-proxy-manager/ {print $1}')
+if ! inventory="$(docker ps -a --format '{{.Names}} {{.Image}} {{.State}}')"; then
+  echo MY_ADMIN_PROXY_INVENTORY_FAILED
+  exit 1
+fi
+mapfile -t proxies < <(awk 'tolower($2) ~ /nginx-proxy-manager|npmplus/ {print $1}' <<<"$inventory")
+if [ "${#proxies[@]}" -gt 1 ]; then
+  echo MY_ADMIN_MULTIPLE_PROXIES_REVIEW_REQUIRED
+  exit 0
+fi
 if [ "${#proxies[@]}" -eq 1 ]; then
   proxy="${proxies[0]}"
+  if ! awk -v name="$proxy" '$1==name && $3=="running" {ok=1} END {exit !ok}' <<<"$inventory"; then
+    echo "MY_ADMIN_NPM_NOT_RUNNING container=$proxy"
+    exit 0
+  fi
   if ! docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{println}}{{end}}' "$proxy" | grep -qx my-admin-public-web; then
     docker network connect my-admin-public-web "$proxy"
   fi

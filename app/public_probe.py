@@ -16,7 +16,12 @@ def check(host,open_url=urlopen):
     status=get("/health")
     if status.get("service")!="my-admin-public" or status.get("status")!="ok" or status.get("db") is not True:
         raise ValueError("wrong service or DB not ready")
-    if "Мой администратор" not in get("/"):raise ValueError("wrong homepage")
+    home=get("/")
+    if "Мой администратор" not in home or 'id="quick"' not in home:
+        raise ValueError("wrong homepage or demo missing")
+    login=get("/master/login")
+    if 'type="password"' not in login or 'action="/master/login"' not in login:
+        raise ValueError("master login missing")
     for path in ("/master-admin/invites","/onboarding/new","/studio"):
         try:get(path)
         except HTTPError as exc:
