@@ -157,9 +157,10 @@ def install_routes(app,db,admin,owner,check,hidden,public_only):
     @app.get("/master-admin/feedback")
     def feedback_list(_=Depends(admin)):
         cards=""
-        for r in db.rows("""SELECT f.*,a.draft_id,o.kind FROM pilot_feedback f JOIN master_accounts a ON a.id=f.account_id
-             JOIN onboarding o ON o.id=a.draft_id ORDER BY f.resolved,f.id DESC LIMIT 100"""):
-            cards+=f'''<section><div class="sectionhead"><h2>{e(FEEDBACK_TYPES[r["kind"]])}</h2><span class="pill">{'Решено' if r["resolved"] else 'Новый'}</span></div><p class="muted">{e(r["created"][:10])} · <a href="/onboarding/{r["draft_id"]}">Анкета мастера</a></p><p style="white-space:pre-wrap">{e(r["body"])}</p><form method="post" action="/master-admin/feedback/{r["id"]}">{hidden()}<button class="secondary" name="resolved" value="{0 if r["resolved"] else 1}">{'Вернуть в работу' if r["resolved"] else 'Отметить решённым'}</button></form></section>'''
+        for r in db.rows("""SELECT f.id,f.kind AS feedback_kind,f.created,f.body,f.resolved,a.draft_id
+             FROM pilot_feedback f JOIN master_accounts a ON a.id=f.account_id
+             ORDER BY f.resolved,f.id DESC LIMIT 100"""):
+            cards+=f'''<section><div class="sectionhead"><h2>{e(FEEDBACK_TYPES[r["feedback_kind"]])}</h2><span class="pill">{'Решено' if r["resolved"] else 'Новый'}</span></div><p class="muted">{e(r["created"][:10])} · <a href="/onboarding/{r["draft_id"]}">Анкета мастера</a></p><p style="white-space:pre-wrap">{e(r["body"])}</p><form method="post" action="/master-admin/feedback/{r["id"]}">{hidden()}<button class="secondary" name="resolved" value="{0 if r["resolved"] else 1}">{'Вернуть в работу' if r["resolved"] else 'Отметить решённым'}</button></form></section>'''
         return page("Отзывы мастеров",f'<div class="master-intro"><h1>Отзывы и проблемы</h1>{cards or "<p>Отзывов пока нет.</p>"}</div>')
     @app.post("/master-admin/feedback/{fid}")
     def feedback_update(fid:int,resolved:int=Form(),csrf_token:str=Form(),_=Depends(admin)):

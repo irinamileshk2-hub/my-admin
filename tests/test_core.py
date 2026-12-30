@@ -263,6 +263,29 @@ class Core(unittest.TestCase):
             self.assertEqual(op.post(f'/master-admin/feedback/{feedback[0]["id"]}',data={"csrf_token":csrf,"resolved":1}).status_code,200)
             self.assertIn("Решено",client.get("/master/feedback").text)
 
+    def test_feedback_categories_with_last_column_wins(self):
+        # psycopg dict_row uses the last value when SQL returns duplicate names.
+        from app.pilot import FEEDBACK_TYPES
+        client,account,_=self.master_client()
+        for kind in FEEDBACK_TYPES:
+            response=client.post("/master/feedback",data={
+                "csrf_token":account["csrf"],"kind":kind,"body":"Текст "+kind})
+            self.assertEqual(response.status_code,200)
+        original=self.db.connect
+        def connect():
+            conn=original()
+            if not self.db.pg:
+                conn.row_factory=lambda cur,row:dict(zip((col[0] for col in cur.description),row))
+            return conn
+        with patch.object(self.db,"connect",connect), patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass"}):
+            op=TestClient(create_app(self.db,False))
+            op.auth=("admin","operator-pass")
+            page=op.get("/master-admin/feedback")
+            self.assertEqual(page.status_code,200)
+            for kind,label in FEEDBACK_TYPES.items():
+                self.assertIn(f"<h2>{label}</h2>",page.text)
+                self.assertIn("Текст "+kind,page.text)
+
     def test_pilot_trial_is_explicit_idempotent_and_no_auto_shutdown(self):
         from app import access,onboarding as ob,pilot
         client,a,_=self.master_client()

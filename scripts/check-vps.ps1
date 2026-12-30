@@ -27,8 +27,13 @@ try {
             $Entry = [ordered]@{status=[int]$Response.StatusCode}
             if ($Url -eq "http://$Domain/") { $Entry.redirect_ok = [string]$Response.Headers.Location -eq "https://$Domain/" }
             if ($Url -like "*/health") {
-                $Health = $Body | ConvertFrom-Json
-                $Entry.public_ok = ($Health.service -eq "my-admin-public" -and $Health.db -eq $true -and $Health.status -eq "ok")
+                $Entry.public_ok = $false
+                if ($Entry.status -eq 200) {
+                    try {
+                        $Health = $Body | ConvertFrom-Json -ErrorAction Stop
+                        $Entry.public_ok = ($Health.service -eq "my-admin-public" -and $Health.db -eq $true -and $Health.status -eq "ok")
+                    } catch { $Entry.invalid_json = $true }
+                }
             }
             if ($Url -eq "https://$Domain/") { $Entry.demo = $Body.Contains('id="quick"') }
             if ($Url -like "*/master/login") { $Entry.password_form = $Body.Contains('type="password"') }

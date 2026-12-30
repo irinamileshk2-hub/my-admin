@@ -34,7 +34,7 @@ class Hosting(unittest.TestCase):
             keep=root/'my-admin'
             keep.write_text('keep')
             (legacy/'link').symlink_to(keep)
-            with patch.object(cleanup,'paths',side_effect=[[legacy],[]]), patch.object(cleanup,'check_ssh'), patch.object(cleanup,'package_list',return_value=[]), patch.object(cleanup,'inventory',return_value=[]), patch.object(cleanup,'run',return_value=''):
+            with patch("builtins.print"), patch.object(cleanup,'paths',side_effect=[[legacy],[]]), patch.object(cleanup,'check_ssh'), patch.object(cleanup,'package_list',return_value=[]), patch.object(cleanup,'inventory',return_value=[]), patch.object(cleanup,'run',return_value=''):
                 cleanup.main(True)
             self.assertFalse(legacy.exists())
             self.assertEqual(keep.read_text(),'keep')
