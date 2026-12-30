@@ -39,6 +39,11 @@ services:
     environment:
       DATABASE_URL: postgresql://my_admin:${POSTGRES_PASSWORD}@db:5432/my_admin
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      DEMO_AI_DAILY: ${DEMO_AI_DAILY:-0}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-flash}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
+      LLM_PROJECT: ${LLM_PROJECT:-}
     depends_on:
       db:
         condition: service_healthy

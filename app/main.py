@@ -59,7 +59,7 @@ def create_app(db=None, start_workers=True, public_only=False):
     async def response_headers(request,call_next):
         # A separately exposed app never accepts operator credentials, even if supplied.
         path=request.url.path
-        if public_only and not (path in ("/","/health","/master","/request","/request/thanks") or path.startswith(("/join/","/master/","/studio/"))):
+        if public_only and not (path in ("/","/health","/master","/request","/request/thanks") or path.startswith(("/join/","/master/","/studio/","/demo/"))):
             response=Response(status_code=404)
         elif public_only and request.headers.get("content-length","").isdigit() and int(request.headers["content-length"])>160_000:
             response=Response("Слишком большой запрос",status_code=413)
@@ -398,6 +398,9 @@ def create_app(db=None, start_workers=True, public_only=False):
             c.execute("DELETE FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer))
             c.execute("DELETE FROM attention WHERE tenant_id=? AND peer=?",(tid,peer))
         return redirect(tid)
+    if public_only:
+        from . import demo
+        demo.install(app)
     master.install_routes(app,db,admin,check,hidden,public_only)
     return app
 

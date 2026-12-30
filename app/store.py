@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS metrics (
 
 # Additive migrations keep the previous release compatible with existing data.
 ADDITIONS={
+    "pilot_leads":{"draft_id":"BIGINT REFERENCES onboarding(id)"},
     "master_accounts":{"trial_started":"TEXT"},
     "history":{"created":"TEXT"},
     "appointments":{"created":"TEXT","client_name":"TEXT NOT NULL DEFAULT ''"},

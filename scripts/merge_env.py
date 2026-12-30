@@ -4,7 +4,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-allowed={"LLM_BASE_URL","LLM_MODEL","LLM_PROJECT","LLM_API_KEY","GITHUB_REPORTER_TOKEN","PUBLIC_BASE_URL"}
+allowed={"DEMO_AI_DAILY","LLM_BASE_URL","LLM_MODEL","LLM_PROJECT","LLM_API_KEY","GITHUB_REPORTER_TOKEN","PUBLIC_BASE_URL"}
 def merge(destination, patch):
     dst=Path(destination); values={}
     for line in Path(patch).read_text().splitlines():

@@ -1,4 +1,5 @@
 """Small pilot funnel, private feedback and measured value; no model calls."""
+from pathlib import Path
 from datetime import timedelta
 import secrets
 from zoneinfo import ZoneInfo
@@ -35,20 +36,22 @@ def landing(request,success=False):
       <label>Группа VK (если есть)<input name="vk_group" maxlength="160" placeholder="https://vk.ru/club…"></label>
       <div hidden><label>Сайт<input name="website" tabindex="-1" autocomplete="off"></label></div>
       <p class="muted">Указанные контакты нужны только для связи по заявке. Никаких платежей и банковских данных.</p>
+      <label id="attach" hidden><input type="checkbox" name="trial_profile" id="trialprofile"> Передать прайс и рабочую неделю из запущенного примера для подключения</label>
       <button>Оставить заявку</button></form></section>'''
     if success:form='<section id="request"><h2>Заявка принята</h2><p>Мы свяжемся с вами через указанную страницу VK и объясним следующие шаги.</p><a class="btn secondary" href="/">На главную</a></section>'
-    body=f'''<style>
-      .landing{{max-width:1040px;margin:0 auto}}.landing-hero{{display:grid;grid-template-columns:1.1fr .9fr;gap:32px;align-items:center;background:#e5f0e8;padding:36px;border-radius:20px;margin-bottom:20px}}
-      .landing-hero h1{{font-size:clamp(30px,4vw,49px);line-height:1.06;letter-spacing:-1.7px;margin:10px 0 15px}}.landing-hero p{{font-size:17px;line-height:1.55}}.landing-demo{{background:#fff;border:1px solid #d8e4d9;border-radius:17px;padding:16px}}.landing-demo .training-chat{{margin-bottom:0}}.landing-demo .chat-line{{font-size:14px;line-height:1.5}}.landing-grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}}.landing-grid section{{margin:0}}.landing-grid h2{{font-size:19px}}.lead-form{{max-width:680px;margin:20px auto}}.landing-cta{{margin-top:20px}}.landing-hero .muted{{font-size:13px}}@media(max-width:710px){{.landing-hero{{grid-template-columns:1fr;padding:20px;gap:20px}}.landing-grid{{grid-template-columns:1fr}}}}
-      </style><div class="landing"><div class="landing-hero"><div><p class="muted">Для мастеров красоты с группой VK</p><h1>Пока вы заняты, администратор отвечает клиентам</h1><p>Помощник узнаёт, какая услуга нужна, показывает свободное время и оформляет запись. Вы работаете, а расписание и обращения остаются в одном кабинете.</p><div class="landing-cta row"><a class="btn" href="#request">Попробовать бесплатно</a><a class="btn secondary" href="/master/login">Войти в кабинет</a></div><p class="muted">Пилот: 30 дней после подключения, без автосписаний. Дальнейшие условия обсуждаем до оплаты.</p></div>
-      <div class="landing-demo"><b>Как это может выглядеть</b><p class="muted">Учебный пример, не реальная переписка.</p><div class="training-chat"><div class="chat-line">Здравствуйте! Можно завтра на маникюр с покрытием?</div><div class="chat-line out">Да! 10:00 или 14:00. Стоимость 1800 ₽.</div><div class="chat-line">Давайте в 14:00.</div><div class="chat-line out">Подтвердите запись на завтра в 14:00.</div><div class="chat-line">Подтверждаю</div><div class="chat-line out">✓ Запись создана. До встречи!</div></div></div></div>
-      <div class="landing-grid"><section><h2>Ваши условия</h2><p>Стоимость и услуги из вашего каталога. Свободное время из вашего расписания.</p></section><section><h2>Записи в календаре</h2><p>Можно записать клиента вручную, перенести запись или освободить время.</p></section><section><h2>Вы на связи</h2><p>Уведомления о записи; если помощник не знает ответа, передаёт вопрос мастеру.</p></section></div>
-      <section style="margin-top:20px"><h2>Как подключиться</h2><div class="steps"><div class="step"><span class="step-index">1</span><div><b>Короткая анкета</b><p>Отметьте услуги, цены и рабочие часы.</p></div></div><div class="step"><span class="step-index">2</span><div><b>Мы подключим вашу группу VK</b><p>С вашей помощью настроим доступ и проверим реальные сообщения.</p></div></div><div class="step"><span class="step-index">3</span><div><b>Пользуйтесь и оцените результат</b><p>В кабинете видны обращения и записи; вы всегда можете ответить сами.</p></div></div></div></section>{form}</div>'''
+    body=form if success else Path(__file__).with_name("demo.html").read_text(encoding="utf-8")+form
     r=page("Виртуальный администратор для мастеров красоты",body,master=True)
     r.set_cookie(LEAD_COOKIE,token,max_age=1800,secure=True,httponly=True,samesite="lax",path="/")
     return r
 
-def save_lead(db,name,specialty,vk_profile,vk_group):
+def save_lead(db,name,specialty,vk_profile,vk_group,trial_profile=""):
+    if trial_profile:
+        from .onboarding import parse_profile
+        try:
+            template=parse_profile(trial_profile)
+            if len(template.services)>10:raise ValueError()
+        except ValueError:
+            raise ValueError("Проверьте настройки примера") from None
     name=name.strip()
     if not 1<=len(name)<=100 or specialty not in SPECIALTIES:
         raise ValueError("Проверьте имя и вид услуг")
@@ -58,8 +61,12 @@ def save_lead(db,name,specialty,vk_profile,vk_group):
     if key.isdecimal():key="id"+key
     with db.tx(True) as c:
         if c.execute("SELECT 1 FROM pilot_leads WHERE contact_key=? AND status<>'closed'",(key,)).fetchone():return
-        c.execute("INSERT INTO pilot_leads(name,specialty,vk_profile,vk_group,contact_key,created) VALUES(?,?,?,?,?,?)",
-                  (name,specialty,profile,group,key,stamp(utcnow())))
+        did=None
+        if trial_profile:
+            did=c.execute("INSERT INTO onboarding(kind,profile,created) VALUES('pilot',?,?) RETURNING id",
+                          (template.model_dump_json(),stamp(utcnow()))).fetchone()["id"]
+        c.execute("INSERT INTO pilot_leads(name,specialty,vk_profile,vk_group,contact_key,created,draft_id) VALUES(?,?,?,?,?,?,?)",
+                  (name,specialty,profile,group,key,stamp(utcnow()),did))
 
 def stats(db,tid,days=30,now=None):
     """Count period-dated data; never equate appointments with actual revenue."""
@@ -102,12 +109,12 @@ def install_routes(app,db,admin,owner,check,hidden,public_only):
     rate=access.RateLimit()
     if public_only:
         @app.post("/request")
-        def request_join(request:Request,name:str=Form(),specialty:str=Form(),vk_profile:str=Form(),vk_group:str=Form(""),csrf_token:str=Form(),website:str=Form("")):
+        def request_join(request:Request,name:str=Form(),specialty:str=Form(),vk_profile:str=Form(),vk_group:str=Form(""),csrf_token:str=Form(),website:str=Form(""),trial_profile:str=Form("")):
             cookie=request.cookies.get(LEAD_COOKIE,"")
             if not access.TOKEN_RE.fullmatch(cookie) or not secrets.compare_digest(cookie.encode(),csrf_token.encode()):raise HTTPException(403,"Обновите страницу")
             if not rate.allow(request.client.host if request.client else "unknown"):raise HTTPException(429,"Попробуйте позже")
             if not website:
-                try:save_lead(db,name,specialty,vk_profile,vk_group)
+                try:save_lead(db,name,specialty,vk_profile,vk_group,trial_profile)
                 except ValueError as exc:
                     r=page("Проверьте заявку",f'<section><h1>Проверьте заявку</h1><p>{e(exc)}</p><a class="btn secondary" href="/#request">Вернуться к форме</a></section>',master=True);r.status_code=400;return r
             return RedirectResponse("/request/thanks#request",303)
@@ -134,7 +141,11 @@ def install_routes(app,db,admin,owner,check,hidden,public_only):
             options="".join(f'<option value="{s}" {"selected" if s==r["status"] else ""}>{label}</option>' for s,label in LEAD_STATUS.items())
             cards+=f'''<section><h2>{e(r["name"])}</h2><p>{e(r["specialty"])} · {e(r["created"][:10])}</p><p>Личная страница: {vk_link(r["vk_profile"])}<br>Группа: {vk_link(r["vk_group"]) or "нет"}</p>
             <form method="post" action="/master-admin/leads/{r["id"]}">{hidden()}<label>Состояние<select name="status">{options}</select></label><button class="secondary">Сохранить состояние</button></form>
-            <form method="post" action="/master-admin/invites" style="margin-top:10px">{hidden()}<input type="hidden" name="kind" value="pilot"><input type="hidden" name="label" value="{e(r["name"])}"><button>Создать приглашение</button></form></section>'''
+            '''
+            if r["draft_id"]:
+                cards+=f'<a class="btn" href="/onboarding/{r["draft_id"]}">Открыть заполненную анкету</a></section>'
+                continue
+            cards+=f'''<form method="post" action="/master-admin/invites" style="margin-top:10px">{hidden()}<input type="hidden" name="kind" value="pilot"><input type="hidden" name="label" value="{e(r["name"])}"><button>Создать приглашение</button></form></section>'''
         return page("Заявки",f'<div class="master-intro"><h1>Заявки на подключение</h1>{cards or "<p>Новых заявок пока нет.</p>"}</div>')
     @app.post("/master-admin/leads/{lid}")
     def lead_update(lid:int,status:str=Form(),csrf_token:str=Form(),_=Depends(admin)):

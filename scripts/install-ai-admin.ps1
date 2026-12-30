@@ -6,6 +6,7 @@ param(
     [switch]$ConfigureLlm,
     [switch]$ConfigureReporter,
     [switch]$LiveTest,
+    [ValidateRange(-1,1000000)][int]$DemoAiDaily = -1,
     [string]$PublicUrl = "",
     [switch]$Publish,
     [switch]$PublishOnly
@@ -93,6 +94,7 @@ try {
         Run-Native scp ($SshOptions + @($VkFile, "${Target}:${RemoteTmp}/vk.key"))
     }
     $Patch = @()
+    if ($DemoAiDaily -ge 0) { $Patch += ("DEMO_AI_DAILY=" + $DemoAiDaily) }
     if ($PublicUrl) {
         if ($PublicUrl -notmatch '^https://[a-zA-Z0-9.-]+\.[a-zA-Z0-9-]+/?$') { throw "PublicUrl must be an HTTPS domain without path" }
         $Patch += ("PUBLIC_BASE_URL=" + $PublicUrl.TrimEnd('/'))
