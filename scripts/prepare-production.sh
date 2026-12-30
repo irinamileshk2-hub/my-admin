@@ -22,6 +22,28 @@ if [[ "${1:-}" == pause ]]; then
   docker stop -t 30 ai-team-db-1
   echo AI_TEAM_STOPPED
 fi
+if [[ "${2:-}" == pause-n8n ]]; then
+  # Only pause the exact containers from the inventory, never a whole Docker network.
+  for c in n8n-n8n-1 n8n-prod n8n-runners-prod; do
+    if ! info="$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' "$c" 2>/dev/null)"; then
+      echo "NOT_FOUND $c"; continue
+    fi
+    case "$c:$info" in
+      n8n-n8n-1:true\ n8nio/n8n:*|n8n-prod:true\ n8nio/n8n:*|n8n-runners-prod:true\ n8nio/runners:*)
+        docker stop -t 90 "$c";;
+      *:false\ *) :;;
+      *) echo "IMAGE_MISMATCH_SKIPPED $c";;
+    esac
+  done
+  if docker inspect -f '{{.State.Running}} {{.Config.Image}}' postgres-prod 2>/dev/null | grep -q '^true postgres:'; then
+    sql="SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()"
+    if count="$(docker exec postgres-prod sh -c 'exec psql -XAtw -U "${POSTGRES_USER:-postgres}" -d postgres -c "$1"' sh "$sql")" && [[ "$count" == 0 ]]; then
+      docker stop -t 90 postgres-prod
+    else
+      echo POSTGRES_PROD_KEPT_CLIENTS_OR_UNKNOWN
+    fi
+  fi
+fi
 free -m
 if awk '/^MemAvailable:/ {m=$2} /^SwapFree:/ {s=$2} END{exit !(m+s < 393216)}' /proc/meminfo; then
   echo LOW_MEMORY_REVIEW

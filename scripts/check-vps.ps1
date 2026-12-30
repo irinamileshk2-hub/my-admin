@@ -37,6 +37,10 @@ try {
         } catch { $External[$Url] = $_.Exception.GetBaseException().GetType().Name }
     }
 } finally { $Client.Dispose() }
+$Routes = @($Report.containers | Where-Object { $_.status -eq "running" -and $_.image -match "nginx-proxy-manager|npmplus" } | ForEach-Object { $_.proxy_hosts } | Where-Object { $_.domains -contains $Domain })
+$Report | Add-Member -NotePropertyName root_routes -NotePropertyValue $Routes
+if ($Routes.Count -ne 1) { Write-Host "NPM_ROOT_ROUTE_COUNT=$($Routes.Count)" }
+elseif ($Routes[0].target.server -ne "my-admin-master-web" -or $Routes[0].target.port -ne "8080" -or $Routes[0].target.forward_scheme -ne "http") { Write-Host "NPM_ROOT_TARGET_MISMATCH" }
 $Report | Add-Member -NotePropertyName external -NotePropertyValue $External
 $Checks = [ordered]@{
     dns = ($External["A"].Count -eq 1 -and $External["A"][0] -eq "95.140.152.161" -and $External["AAAA"].Count -eq 0)
