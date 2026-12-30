@@ -7,10 +7,10 @@ if ! grep -q '^POSTGRES_PASSWORD=' .env; then
   printf '\nPOSTGRES_PASSWORD=%s\n' "$password" >> .env
 fi
 chmod 600 .env
-docker compose build
-docker compose up -d --wait --wait-timeout 120 db
+docker compose up -d --no-recreate --wait --wait-timeout 120 db
 # A failed backup aborts BEFORE stopping the live service.
 bash scripts/backup.sh --verify-restore
+docker compose build
 # Test against the actual PostgreSQL service in isolated schemas, not production tables.
 test_log="$(mktemp)"
 trap 'rm -f "$test_log"' EXIT
@@ -65,7 +65,9 @@ docker compose up -d --no-build --wait --wait-timeout 120 public
 echo MY_ADMIN_PUBLIC_LOCAL_OK
 trap - ERR
 bash scripts/install-backup-timer.sh || echo MY_ADMIN_BACKUP_TIMER_REQUIRES_ATTENTION
-docker compose exec -T app python -m app.probe || echo EXTERNAL_PROBE_REQUIRES_ATTENTION
+if [ "${MY_ADMIN_SKIP_EXTERNAL_PROBE:-0}" != 1 ]; then
+  docker compose exec -T app python -m app.probe || echo EXTERNAL_PROBE_REQUIRES_ATTENTION
+fi
 docker compose exec -T app python -m app.reporter || echo PILOT_REPORT_REQUIRES_ATTENTION
 docker compose ps
 echo MY_ADMIN_INSTALL_OK

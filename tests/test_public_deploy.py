@@ -8,7 +8,7 @@ from pathlib import Path
 SCRIPT=Path(__file__).resolve().parents[1]/"scripts"/"publish-public.sh"
 
 class PublicDeploy(unittest.TestCase):
-    def simulate(self,scenario):
+    def simulate(self,scenario,npm_only=False):
         with tempfile.TemporaryDirectory() as path:
             p=Path(path);bin=p/"bin";bin.mkdir()
             source=SCRIPT.read_text().replace("cd /opt/my-admin",f'cd "{p}"').replace("/opt/my-admin-publish.lock",str(p/"publish.lock"))
@@ -41,10 +41,10 @@ esac'''
             }
             for name,body in mocks.items():
                 f=bin/name;f.write_text("#!/bin/bash\n"+body+"\n");f.chmod(0o755)
-            result=subprocess.run(["bash",str(p/"publish.sh"),"example.test","192.0.2.1"],
+            result=subprocess.run(["bash",str(p/"publish.sh"),"example.test","192.0.2.1"]+(["npm-only"] if npm_only else []),
                 env={**os.environ,"PATH":str(bin)+":"+os.environ["PATH"],"SCENARIO":scenario,"MOCK_ROOT":path},
                 text=True,capture_output=True,timeout=10)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual(result.returncode,int(npm_only and scenario=="free"),result.stdout+result.stderr)
             return result.stdout,(p/"docker.log").read_text()
 
     def test_pending_dns_does_not_start_proxy(self):
@@ -81,3 +81,11 @@ esac'''
             self.assertIn(marker,out)
             self.assertNotIn("network connect",calls)
             self.assertNotIn("up -d caddy",calls)
+
+    def test_npm_only_never_claims_free_ports(self):
+        out,calls=self.simulate("free",True)
+        self.assertIn("MY_ADMIN_NPM_REQUIRED",out)
+        self.assertNotIn("up -d caddy",calls)
+        out,calls=self.simulate("npm",True)
+        self.assertIn("MY_ADMIN_NPM_READY",out)
+        self.assertNotIn("up -d caddy",calls)

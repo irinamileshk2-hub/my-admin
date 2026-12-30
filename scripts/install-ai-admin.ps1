@@ -6,6 +6,8 @@ param(
     [switch]$ConfigureLlm,
     [switch]$ConfigureReporter,
     [switch]$LiveTest,
+    [switch]$SkipExternalProbe,
+    [switch]$HidePassword,
     [ValidateRange(-1,1000000)][int]$DemoAiDaily = -1,
     [string]$PublicUrl = "",
     [switch]$Publish,
@@ -134,12 +136,15 @@ try {
     $ReleaseSha = (& git -C $Repo rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or $ReleaseSha -notmatch '^[0-9a-f]{40}$') { throw "Cannot identify release commit" }
     $LiveFlag = if ($LiveTest) { "1" } else { "0" }
-    $Remote = "set -eu; export MY_ADMIN_LIVE_TEST=$LiveFlag MY_ADMIN_RELEASE_SHA=$ReleaseSha; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; exec 8>/opt/my-admin-deploy.lock; flock -n 8 || { echo MY_ADMIN_DEPLOY_ALREADY_RUNNING; exit 1; }; if [ -s .env ]; then install -m 600 .env $RemoteTmp/previous.env; export MY_ADMIN_PREVIOUS_ENV=$RemoteTmp/previous.env; fi; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; python3 scripts/reuse_reporter.py /opt/my-admin/.env /opt/ai-team-verify.token || echo GITHUB_REPORTER_CHECK_FAILED; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key || { if [ -s $RemoteTmp/previous.env ]; then install -m 600 $RemoteTmp/previous.env .env; fi; exit 1; }; else bash scripts/deploy.sh || { if [ -s $RemoteTmp/previous.env ]; then install -m 600 $RemoteTmp/previous.env .env; fi; exit 1; }; fi; rm -rf $RemoteTmp"
+    $SkipProbeFlag = if ($SkipExternalProbe) { "1" } else { "0" }
+    $Remote = "set -eu; export MY_ADMIN_SKIP_EXTERNAL_PROBE=$SkipProbeFlag MY_ADMIN_LIVE_TEST=$LiveFlag MY_ADMIN_RELEASE_SHA=$ReleaseSha; umask 077; mkdir -p /opt/my-admin; cd /opt/my-admin; exec 8>/opt/my-admin-deploy.lock; flock -n 8 || { echo MY_ADMIN_DEPLOY_ALREADY_RUNNING; exit 1; }; if [ -s .env ]; then install -m 600 .env $RemoteTmp/previous.env; export MY_ADMIN_PREVIOUS_ENV=$RemoteTmp/previous.env; fi; if [ ! -s .env ]; then install -m 600 $RemoteTmp/settings.env .env; fi; tar -xzf $RemoteTmp/release.tar.gz; if [ -s $RemoteTmp/update.env ]; then python3 scripts/merge_env.py /opt/my-admin/.env $RemoteTmp/update.env; fi; python3 scripts/reuse_reporter.py /opt/my-admin/.env /opt/ai-team-verify.token || echo GITHUB_REPORTER_CHECK_FAILED; if [ -s $RemoteTmp/vk.key ]; then bash scripts/deploy.sh $RemoteTmp/vk.key || { if [ -s $RemoteTmp/previous.env ]; then install -m 600 $RemoteTmp/previous.env .env; fi; exit 1; }; else bash scripts/deploy.sh || { if [ -s $RemoteTmp/previous.env ]; then install -m 600 $RemoteTmp/previous.env .env; fi; exit 1; }; fi; rm -rf $RemoteTmp"
     Run-Native ssh ($SshOptions + @($Target, $Remote))
     $RemoteTmp = $null
     if ($Publish) { Publish-Master }
+    if (-not $HidePassword) {
     Write-Host "Login: admin. Password is shown below (do not share):"
     Run-Native ssh ($SshOptions + @($Target, "grep '^ADMIN_PASSWORD=' /opt/my-admin/.env"))
+    }
     Write-Host "To open console: & '$PSCommandPath' -TunnelOnly"
 } finally {
     if ($RemoteTmp -match '^/tmp/my-admin\.[a-zA-Z0-9]+$') { & ssh @SshOptions $Target "rm -rf $RemoteTmp" | Out-Null }

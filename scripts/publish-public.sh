@@ -30,7 +30,7 @@ print("DNS_ADDRESSES="+",".join(sorted(addresses)))
 sys.exit(0 if addresses=={sys.argv[2]} else 1)
 PY
 then dns_ok=1; else echo MY_ADMIN_DNS_PENDING_OR_EXTRA_ADDRESSES; fi
-if [ "$dns_ok" = 1 ] && python3 app/public_probe.py "$domain"; then exit 0; fi
+if [ "${3:-}" != npm-only ] && [ "$dns_ok" = 1 ] && python3 app/public_probe.py "$domain"; then exit 0; fi
 
 # An existing Nginx Proxy Manager can reach only the isolated public network.
 if ! inventory="$(docker ps -a --format '{{.Names}} {{.Image}} {{.State}}')"; then
@@ -58,6 +58,7 @@ if [ "${#proxies[@]}" -eq 1 ]; then
   exit 0
 fi
 
+if [ "${3:-}" = npm-only ]; then echo MY_ADMIN_NPM_REQUIRED; exit 1; fi
 export PUBLIC_DOMAIN="$domain"
 edge=(docker compose --project-name my-admin-edge -f scripts/edge.compose.yml)
 existing="$("${edge[@]}" ps -aq caddy)"
