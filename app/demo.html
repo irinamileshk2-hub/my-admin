@@ -24,16 +24,40 @@ main{max-width:1150px}#attach[hidden],#demo [hidden]{display:none!important}
 #demo textarea{min-height:98px}#demo small{display:block;margin:9px 0;color:#51695f}
 #request{max-width:680px;margin:22px auto}
 @media(max-width:760px){#demo .pair{grid-template-columns:1fr;gap:8px}#demo .svc{grid-template-columns:minmax(0,1fr) 66px 54px 28px}#demo .pair section{margin:5px 0}#demo .cover{padding:16px}#demo .phone{padding:12px}}
+#demo .cover{background:radial-gradient(ellipse at 94% 85%,#a5624b 0%,transparent 53%),linear-gradient(130deg,#391e2c,#612f41);color:#fff8f1;padding:clamp(22px,4vw,56px);gap:36px}
+#demo .cover>div:first-child .label,#demo .cover>div:first-child small{color:#f3c9ba}
+#demo h1{font-size:clamp(42px,5.4vw,73px);line-height:1.04;margin:24px 0}
+#demo h1 em{color:#ffceb7}#demo .cover p{max-width:425px;line-height:1.6;font-size:17px;margin-bottom:28px}
+#demo .cover .btn,#quick{padding:14px 18px;border-radius:14px;font-size:15px;white-space:normal}
+#quick{background:#ffdbbb;color:#371b29}#demo .cover .btn{border:1px solid #ffe6d78a;color:white;background:transparent}
+#demo .phone{color:#391e2c;background:#fffaf5;box-shadow:0 18px 60px #2d0a1e44}
+#demo .phone>.flex{justify-content:space-between}#demo .phone small{margin:0;color:#755e63}
+#examples{display:flex;gap:4px;padding:4px;background:#f2e7e4;border-radius:14px;margin-top:16px}
+#demo #examples button{flex:1;padding:10px 2px;font-size:13px;color:#624350;background:transparent}
+#demo #examples [aria-pressed=true]{background:white;color:#461729;box-shadow:0 2px 6px #65203814}
+#demo #story{background:transparent;padding:4px 0;min-height:200px;max-height:none}
+#story .bubble{background:#efe7e6}#story .mine{background:#653047}
+.slip{padding:14px;border-radius:16px;background:#e8f2e9}#notice{display:block;font-size:15px;margin:6px 0 10px;color:#184d39}
+#timeline .chip{font-size:12px;padding:6px 9px;background:white}#timeline .taken{background:#24644e;color:white}
+.bridge{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:24px 3% 10px}
+.bridge a{font-weight:700}#demo #times{margin:12px 0}#demo #times button,#demo #ok11 button,#demo #ok22 button{min-height:44px}
+#demo #ok11 button,#demo #ok22 button{width:100%;background:#235d46;color:white;margin-bottom:10px}
+#flash{display:block;color:#184d39;overflow-wrap:anywhere}
+@media(max-width:760px){#demo .cover{gap:24px;padding:18px}#demo .cover p{font-size:16px;margin-bottom:18px}#demo h1{margin:16px 0}#demo .cover .btn,#quick{width:100%}#demo .cover small{text-align:center}#demo .phone{padding:12px}#demo #examples button{min-height:42px}#demo .svc button{min-height:40px}#demo .scroll{padding-right:2px}#demo #paint{touch-action:pan-y}#demo #paint button{height:34px}#demo #paint.drawing{touch-action:none}}
+@media(prefers-reduced-motion:reduce){#demo .bubble{animation:none}}
 </style>
 <div id="demo">
-<div class="cover pair"><div><span class="label">Мастерам красоты · ВКонтакте</span>
-<h1>Руки заняты.<br>Запись идёт.</h1>
-<p>Пока вы работаете с клиентом, помощник отвечает в сообщениях группы, предлагает свободные окна и присылает вам подтверждённую запись.</p>
+<div class="cover pair"><div><span class="label">Для мастеров красоты · ВКонтакте</span>
+<h1>Руки заняты.<br><em>Запись идёт.</em></h1>
+<p>Пока вы работаете, администратор в сообщениях группы уточнит услугу, предложит свободное время и сообщит вам о записи.</p>
 <div class="flex"><button id="quick">Попробовать бесплатно</button><a class="btn secondary" href="#setup">Со своим прайсом</a></div>
-<small>Без регистрации и подключения группы</small><a href="#request">Хочу подключить свою группу →</a></div>
-<div class="phone"><b>Сообщения студии</b><small>Учебный пример · завтра</small>
-<div class="talk" id="story" style="height:235px"></div><div class="flex" id="timeline"></div>
-<small id="notice"></small><button class="soft" id="play">Пауза</button></div></div>
+<small>Без регистрации и доступа к вашей группе</small></div>
+<div class="phone"><div class="flex"><b>Переписка в VK</b><small>Учебный пример</small></div>
+<div id="examples" aria-label="Примеры диалогов" role="group"></div>
+<div class="talk" id="story"></div>
+<div class="slip"><span class="label">Мастеру · завтра</span><strong id="notice"></strong><div class="flex" id="timeline"></div></div>
+</div></div>
+<div class="bridge"><div><b>Хотите попробовать на своей группе?</b><br>Поможем с подключением и проверим первую запись вместе.</div><a href="#request">Оставить заявку →</a></div>
 <section id="setup"><p class="label">01 / Настройте пример</p>
 <h2 id="heading">Как это будет у вас?</h2><p>Можно сразу начать с примера или заменить услуги и часы работы.</p>
 <div class="pair"><div><label>Название студии<input id="studio" maxlength="80" value="Моя студия"></label>
@@ -42,7 +66,7 @@ main{max-width:1150px}#attach[hidden],#demo [hidden]{display:none!important}
 <div hidden id="importer"><p>По одной услуге на строку. Без длительности поставим 60 минут. Проверьте перед запуском.</p>
 <textarea id="raw" placeholder="Маникюр — 1 800 ₽, 90 мин&#10;Стрижка 1200"></textarea>
 <input type="file" id="upload" accept="text/plain,.txt"><button id="parse">Заменить список</button></div><div class="note" id="parsed"></div>
-</div><div><b>Рабочая неделя</b><small>Зелёное время доступно. Нажмите или проведите по клеткам. Одна клетка — 30 минут. Прокрутка за краем сетки.</small>
+</div><div><b>Рабочая неделя</b><small>Зелёные клетки — рабочее время. Одна клетка — 30 минут. На телефоне касайтесь по одной, на компьютере можно вести мышью.</small>
 <div class="scroll" id="scroll"><div id="paint"></div></div>
 <div class="flex"><button class="soft" id="week">Будни 10–19</button><button class="soft" id="clear">Очистить</button></div>
 <small id="zone"></small></div></div>
@@ -52,7 +76,7 @@ main{max-width:1150px}#attach[hidden],#demo [hidden]{display:none!important}
 <div id="live" hidden><p class="label">02 / Демо на 30 минут</p><h2 id="title"></h2>
 <p id="mode"></p><div class="pair"><label>Услуга<select id="svc"></select></label><label>День<select id="day"></select></label></div>
 <div class="pair"><section><h2>Клиент</h2><div id="c11" class="talk" role="log"></div>
-<div id="ok11"></div><b id="choose">Выберите время</b><div class="flex" id="times"></div>
+<div id="flash" role="status"></div><div id="ok11"></div><b id="choose">Выберите время</b><div class="flex" id="times"></div>
 <div id="user"></div></section>
 <section><h2>Мастер</h2><div id="c22" class="talk" role="log"></div><div id="ok22"></div>
 <div class="flex"><button id="schedule" class="soft">Мои записи</button><button id="block" class="soft"></button></div>
@@ -67,18 +91,24 @@ main{max-width:1150px}#attach[hidden],#demo [hidden]{display:none!important}
 const $=id=>document.getElementById(id), el=(tag,text)=>{let x=document.createElement(tag);x.textContent=text;return x},
 btn=(label,fn)=>{let b=el('button',label);b.className='soft';b.onclick=fn;return b},
 bubble=(box,msg,mine=false)=>{let x=el('div',msg);x.className='bubble'+(mine?' mine':'');box.append(x);box.scrollTop=box.scrollHeight};
-const script=['Можно завтра на покрытие?','Да, 1 800 ₽. Есть 10:00 и 14:00.','Давайте в 14:00.','Подтвердите запись на 14:00.','Подтверждаю!','Готово! До завтра 🌿','Можно всё же на десять?','Переносим с 14:00 на 10:00?','Да!','Перенесла. Ждём вас в 10:00.'];
-let frozen=matchMedia('(prefers-reduced-motion:reduce)').matches,n=frozen?5:0;
-function scene(){
- if(!n)$('story').replaceChildren();
- bubble($('story'),script[n],n%2===0);
- $('timeline').replaceChildren(...['10:00','14:00'].map((v,i)=>{let x=el('span',v+((n===9?!i:n>=5&&i)?' · занято':' · свободно'));x.className='chip';return x}));
- $('notice').textContent=n===9?'Мастеру · перенос на 10:00':n>=5?'Мастеру · новая запись на 14:00':'Расписание на завтра';
- n=(n+1)%script.length;
+const stories=[
+ {name:'Запись',lines:['Можно завтра на покрытие?','Да, 1 800 ₽. Есть 10:00 и 14:00.','На 14:00, пожалуйста. Подтверждаю.','Записала на 14:00. До завтра!'],time:'14:00',note:'Новая запись · 14:00–15:30'},
+ {name:'Перенос',lines:['Можно перенести с двух на утро?','Есть 10:00. Переносим?','Да, спасибо!','Готово. Ждём вас в 10:00.'],time:'10:00',note:'Запись перенесена · 14:00 снова свободно'},
+ {name:'Отмена',lines:['Завтра не смогу прийти.','Отменить запись на 10:00?','Да, отмените, пожалуйста.','Запись отменила. Будем рады видеть вас снова.'],time:null,note:'Отмена · 10:00 снова свободно'}
+];
+function scene(index){
+ const s=stories[index];
+ $('story').replaceChildren();
+ s.lines.forEach((line,i)=>bubble($('story'),line,i%2===0));
+ $('timeline').replaceChildren(...['10:00','14:00'].map(time=>{
+   const x=el('span',time+(s.time===time?' · занято':' · свободно'));
+   x.className='chip'+(s.time===time?' taken':'');return x;
+ }));
+ $('notice').textContent=s.note;
+ Array.from($('examples').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(index===i)));
 }
-if(frozen){n=0;for(let i=0;i<6;i++)scene();$('play').textContent='Смотреть'}else scene();
-setInterval(()=>{if(!frozen&&!document.hidden)scene()},2100);
-$('play').onclick=()=>{frozen=!frozen;$('play').textContent=frozen?'Смотреть':'Пауза'};
+stories.forEach((s,i)=>$('examples').append(btn(s.name,()=>scene(i))));
+scene(0);
 const days=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'],clock=i=>String(Math.floor(i/2)).padStart(2,'0')+(i%2?':30':':00');
 let tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'Asia/Krasnoyarsk',cells=[],drag=null;
 const set=(b,v)=>b.setAttribute('aria-pressed',String(v)),on=b=>b.getAttribute('aria-pressed')==='true';
@@ -86,8 +116,9 @@ $('paint').append(el('span',''),...days.map(d=>el('b',d)));
 for(let i=0;i<48;i++){
  $('paint').append(el('span',clock(i)));
  days.forEach((d,j)=>{
- let b=btn('',e=>{if(e.detail===0)set(b,!on(b))});b.setAttribute('aria-label',d+' '+clock(i));
- b.onpointerdown=e=>{e.preventDefault();drag=!on(b);set(b,drag)};
+ let b=btn('',null);b.setAttribute('aria-label',d+' '+clock(i));
+ let touch=false;b.onpointerdown=e=>{touch=e.pointerType==='touch';if(touch)return;e.preventDefault();drag=!on(b);set(b,drag)};
+ b.onclick=e=>{if(e.detail===0||touch)set(b,!on(b))};
  cells.push(b);$('paint').append(b);
  });
 }
@@ -147,6 +178,8 @@ function render(v){
  $('day').replaceChildren(...days.map((_,i)=>{d.setUTCDate(d.getUTCDate()+1);return new Option(d.toLocaleDateString('ru',{timeZone:'UTC',weekday:'short',day:'numeric',month:'long'}),i+1)}));$('day').value=offset;
  const s=v.services[sid-1],date=$('day').selectedOptions[0].text;
  $('price').value=s.price;
+ const notice=v.messages?.find(m=>m.peer===22&&m.body.startsWith('🔔'));
+ if(v.messages)$('flash').textContent=notice?'✓ Мастер получил уведомление в учебном чате':'';
  (v.messages||[]).forEach(m=>bubble($('c'+m.peer),m.body));
  for(let id of [11,22]){
  let box=$('ok'+id);box.replaceChildren();
@@ -187,7 +220,7 @@ async function run(){
  try{
  let p=profile(),v=await api('start',p);key=v.key;sid=1;moving=null;
  $("attach").hidden=false;$("trialprofile").value=JSON.stringify(p);$("trialprofile").checked=false;
- $('live').hidden=false;$('title').textContent=p.name;
+ $('flash').textContent='';$('live').hidden=false;$('title').textContent=p.name;
  $('mode').textContent=(v.ai?'Пишите своими словами или нажимайте кнопки.':'Пробуйте кнопки. В этом режиме ИИ отключён.')+' Записи учебные, сообщений в VK не будет.';
  for(let id of [11,22]){
  let box=$('c'+id);box.replaceChildren();bubble(box,id===11?'Выберите услугу, день и время.':'Здесь появятся уведомления о записях.');
