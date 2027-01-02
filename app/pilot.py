@@ -28,17 +28,18 @@ def landing(request,success=False):
     token=request.cookies.get(LEAD_COOKIE,"")
     if not access.TOKEN_RE.fullmatch(token):token=access.secret()
     options="".join(f'<option>{e(name)}</option>' for name in SPECIALTIES)
-    form=f'''<section id="request" class="lead-form"><h2>Попробовать у себя</h2><p>Оставьте заявку. Мы свяжемся с вами в VK, настроим помощника под ваши услуги и покажем, как им пользоваться.</p>
+    form=f'''<section id="request" class="lead-form"><h2>Попробовать в своей группе</h2><p>Напишем вам во ВКонтакте. Вместе настроим помощника и проверим первую запись. С этого момента начнутся 30 дней пробного использования.</p>
       <form method="post" action="/request"><input type="hidden" name="csrf_token" value="{e(token)}">
       <label>Как к вам обращаться<input name="name" required maxlength="100" autocomplete="given-name"></label>
-      <label>Чем вы занимаетесь<select name="specialty">{options}</select></label>
-      <label>Ваша личная страница VK<input name="vk_profile" required maxlength="160" placeholder="https://vk.ru/id…"></label>
+      <label>Чем вы занимаетесь<select id="specialty" name="specialty">{options}</select></label>
+      <label>Ваша личная страница VK · ссылка или @имя<input name="vk_profile" required maxlength="160" placeholder="@имя или ссылка на личную страницу" autocapitalize="none" spellcheck="false"></label>
       <label>Группа VK (если есть)<input name="vk_group" maxlength="160" placeholder="https://vk.ru/club…"></label>
       <div hidden><label>Сайт<input name="website" tabindex="-1" autocomplete="off"></label></div>
       <p class="muted">Указанные контакты нужны только для связи по заявке. Никаких платежей и банковских данных.</p>
-      <label id="attach" hidden><input type="checkbox" name="trial_profile" id="trialprofile"> Передать прайс и рабочую неделю из запущенного примера для подключения</label>
+      <label id="attach" hidden><input type="checkbox" name="trial_profile" id="trialprofile"> Приложить мой прайс и рабочие часы из настроек выше</label>
+      <p class="muted" id="lead-summary"></p><p id="lead-error" role="alert" style="color:#922740"></p>
       <button>Оставить заявку</button></form></section>'''
-    if success:form='<section id="request"><h2>Заявка принята</h2><p>Мы свяжемся с вами через указанную страницу VK и объясним следующие шаги.</p><a class="btn secondary" href="/">На главную</a></section>'
+    if success:form='<section id="request"><h2>Заявка принята</h2><p>Мы напишем в личные сообщения ВКонтакте. Проверьте, что вам могут писать пользователи вне списка друзей.</p><p>Вы получите персональную ссылку на кабинет. Если вы приложили прайс и график, повторно вводить их не придётся. Группа пока не подключена.</p><a class="btn secondary" href="/">На главную</a></section>'
     body=form if success else Path(__file__).with_name("demo.html").read_text(encoding="utf-8")+form
     r=page("Виртуальный администратор для мастеров красоты",body,master=True)
     r.set_cookie(LEAD_COOKIE,token,max_age=1800,secure=True,httponly=True,samesite="lax",path="/")
@@ -55,8 +56,10 @@ def save_lead(db,name,specialty,vk_profile,vk_group,trial_profile=""):
     name=name.strip()
     if not 1<=len(name)<=100 or specialty not in SPECIALTIES:
         raise ValueError("Проверьте имя и вид услуг")
-    profile=access.validate_vk(vk_profile,True)
-    group=access.validate_vk(vk_group)
+    try:profile=access.validate_vk(vk_profile,True)
+    except ValueError:raise ValueError("Проверьте личную страницу VK. Подойдёт @имя или ссылка на профиль.") from None
+    try:group=access.validate_vk(vk_group)
+    except ValueError:raise ValueError("Проверьте ссылку на группу VK или оставьте поле пустым.") from None
     key=profile.rstrip("/").rsplit("/",1)[-1].casefold()
     if key.isdecimal():key="id"+key
     with db.tx(True) as c:
@@ -116,10 +119,13 @@ def install_routes(app,db,admin,owner,check,hidden,public_only):
             cookie=request.cookies.get(LEAD_COOKIE,"")
             if not access.TOKEN_RE.fullmatch(cookie) or not secrets.compare_digest(cookie.encode(),csrf_token.encode()):raise HTTPException(403,"Обновите страницу")
             if not rate.allow(request.client.host if request.client else "unknown"):raise HTTPException(429,"Попробуйте позже")
+            ajax=request.headers.get("accept")=="application/json"
             if not website:
                 try:save_lead(db,name,specialty,vk_profile,vk_group,trial_profile)
                 except ValueError as exc:
+                    if ajax:raise HTTPException(400,str(exc))
                     r=page("Проверьте заявку",f'<section><h1>Проверьте заявку</h1><p>{e(exc)}</p><a class="btn secondary" href="/#request">Вернуться к форме</a></section>',master=True);r.status_code=400;return r
+            if ajax:return {"saved":True}
             return RedirectResponse("/request/thanks#request",303)
         @app.get("/request/thanks")
         def thanks(request:Request):return landing(request,True)
@@ -140,21 +146,28 @@ def install_routes(app,db,admin,owner,check,hidden,public_only):
     @app.get("/master-admin/leads")
     def leads(_=Depends(admin)):
         cards=""
+        registered={x["draft_id"] for x in db.rows("SELECT draft_id FROM master_accounts")}
         for r in db.rows("SELECT * FROM pilot_leads ORDER BY CASE WHEN status='new' THEN 0 WHEN status='contacted' THEN 1 ELSE 2 END,id DESC LIMIT 100"):
             options="".join(f'<option value="{s}" {"selected" if s==r["status"] else ""}>{label}</option>' for s,label in LEAD_STATUS.items())
             cards+=f'''<section><h2>{e(r["name"])}</h2><p>{e(r["specialty"])} · {e(r["created"][:10])}</p><p>Личная страница: {vk_link(r["vk_profile"])}<br>Группа: {vk_link(r["vk_group"]) or "нет"}</p>
             <form method="post" action="/master-admin/leads/{r["id"]}">{hidden()}<label>Состояние<select name="status">{options}</select></label><button class="secondary">Сохранить состояние</button></form>
             '''
             if r["draft_id"]:
-                cards+=f'<a class="btn" href="/onboarding/{r["draft_id"]}">Открыть заполненную анкету</a></section>'
-                continue
-            cards+=f'''<form method="post" action="/master-admin/invites" style="margin-top:10px">{hidden()}<input type="hidden" name="kind" value="pilot"><input type="hidden" name="label" value="{e(r["name"])}"><button>Создать приглашение</button></form></section>'''
+                cards+=f'<a class="btn secondary" href="/onboarding/{r["draft_id"]}">Открыть заполненную анкету</a>'
+            if r["draft_id"] in registered:
+                cards+='<p class="pill">Кабинет создан</p>'
+            elif r["status"]!="closed":
+                label="Пригласить без повторной анкеты" if r["draft_id"] else "Пригласить с заполненными контактами"
+                cards+=f'<form method="post" action="/master-admin/leads/{r["id"]}/invite" style="margin-top:10px">{hidden()}<button>{label}</button><small> Новая ссылка заменит предыдущую.</small></form>'
+            cards+="</section>"
         return page("Заявки",f'<div class="master-intro"><h1>Заявки на подключение</h1>{cards or "<p>Новых заявок пока нет.</p>"}</div>')
     @app.post("/master-admin/leads/{lid}")
     def lead_update(lid:int,status:str=Form(),csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)
         if status not in LEAD_STATUS:raise HTTPException(400)
         with db.tx(True) as c:
+            if status=="closed":
+                c.execute("UPDATE master_invites SET revoked=1 WHERE lead_id=? AND used_at IS NULL",(lid,))
             if not c.execute("UPDATE pilot_leads SET status=? WHERE id=?",(status,lid)).rowcount:raise HTTPException(404)
         return RedirectResponse("/master-admin/leads",303)
     @app.get("/master-admin/feedback")

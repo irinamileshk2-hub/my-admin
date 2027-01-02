@@ -69,11 +69,19 @@ header{background:var(--bg);border:0;padding-block:18px}main{max-width:1240px;pa
 #flash{display:block;color:#184d39;overflow-wrap:anywhere}
 @media(max-width:760px){#demo .cover{gap:20px;padding:5px 0}#demo .cover p{font-size:16px;margin-bottom:18px}#demo h1{margin:16px 0}#demo .cover .btn,#quick{width:100%}#demo .cover small{text-align:center}#demo .phone{padding:12px}#demo #examples button{min-height:42px}#demo .svc button{min-height:40px}#demo .scroll{padding-right:2px}#demo #paint{touch-action:pan-y}#demo #paint button{height:34px}#demo #paint.drawing{touch-action:none}}
 @media(prefers-reduced-motion:reduce){#demo .bubble{animation:none}}
+#demo .trust{display:grid;grid-template-columns:1fr 1.15fr;gap:20px;align-items:center;background:#f3e9e2;border:0;box-shadow:none}
+#demo .trust h2{font:normal clamp(28px,3vw,40px)/1.1 Georgia,serif;margin-top:8px;color:#70253e}
+#demo #kits{margin-bottom:15px}#demo #kits button{background:#f4ece8;color:#722940}
+#demo #kits [aria-pressed=true]{background:#722940;color:white}
+#request #attach{display:flex;gap:9px;align-items:start;cursor:pointer;font-size:15px}
+#attach input{flex:none;width:19px;height:19px}
+#request button{width:100%;min-height:48px}
+@media(max-width:760px){#demo .trust{grid-template-columns:1fr;gap:10px}#request input,#request select,#demo input{font-size:16px}}
 </style>
 <div id="demo">
 <div class="cover pair"><div><span class="label">Для мастеров красоты · ВКонтакте</span>
 <h1>Руки заняты.<br><em>Запись идёт.</em></h1>
-<p>Помощник отвечает клиентам в сообщениях группы ВКонтакте, сверяется с вашим расписанием и присылает вам подтверждённые записи.</p>
+<p>Пока ваши руки заняты, помощник отвечает на вопросы во ВКонтакте, подбирает свободное время и записывает клиентов. Вам приходит подтверждение.</p>
 <div class="flex"><button id="quick">Попробовать бесплатно</button><a class="btn secondary" href="#setup">Со своим прайсом</a></div>
 <small>Без регистрации и доступа к вашей группе</small>
 <img class="editorial" src="/demo/hands.webp" alt="Маникюр в оттенке спелой вишни" fetchpriority="high"></div>
@@ -86,11 +94,12 @@ header{background:var(--bg);border:0;padding-block:18px}main{max-width:1240px;pa
 <div class="agenda"><b>Ваше расписание · <span id="when"></span></b><div id="timeline"></div></div>
 </div></div></div>
 <div class="bridge"><div><b>Хотите попробовать на своей группе?</b><br>Поможем с подключением и проверим первую запись вместе.</div><a href="#request">Оставить заявку →</a></div>
-<details style="padding:16px 3%"><summary>Смогу ли я забрать свои данные?</summary>
-<p>Да. В кабинете мастера есть кнопка «Скачать мои данные». В одном файле Excel будут сохранённые контакты, прошлые и будущие записи, графики, прайс, акции, лист ожидания и ответы для клиентов. Скачайте копию до отключения кабинета. Писать в поддержку не нужно.</p></details>
+<section class="trust"><div><span class="label">Ваш кабинет · ваш выбор</span><h2>Ваши данные всегда ваши.</h2></div>
+<div>Расписание, база клиентов и вся сохранённая история записей — в одном файле Excel. Скачайте его в любой момент, пока открыт доступ к кабинету. Без запросов в поддержку и ограничений по датам.</div></section>
 <section id="setup"><p class="label">01 / Настройте пример</p>
-<h2 id="heading">Как это будет у вас?</h2><p>Можно сразу начать с примера или заменить услуги и часы работы.</p>
-<div class="pair"><div><label>Название студии<input id="studio" maxlength="80" value="Моя студия"></label>
+<h2 id="heading">Как это будет у вас?</h2><p>Выберите пример или добавьте свои услуги. Цены и длительность можно менять.</p>
+<div id="kits" class="flex" role="group" aria-label="Примеры прайсов"></div>
+<div class="pair"><div><label>Название студии<input id="studio" required maxlength="80" value="Моя студия"></label>
 <div class="svc"><b>Услуга</b><b>Цена, ₽</b><b>Минут</b></div><div id="list"></div>
 <div class="flex"><button class="soft" id="add">+ Услуга</button><button class="soft" id="paste">Вставить прайс</button></div>
 <div hidden id="importer"><p>По одной услуге на строку. Без длительности поставим 60 минут. Проверьте перед запуском.</p>
@@ -99,12 +108,12 @@ header{background:var(--bg);border:0;padding-block:18px}main{max-width:1240px;pa
 </div><div><b>Рабочая неделя</b><small>Зелёные клетки — рабочее время. Одна клетка — 30 минут. На телефоне касайтесь по одной, на компьютере можно вести мышью.</small>
 <div class="scroll" id="scroll"><div id="paint"></div></div>
 <div class="flex"><button class="soft" id="week">Будни 10–19</button><button class="soft" id="clear">Очистить</button></div>
-<small id="zone"></small></div></div>
+<small id="zone"></small><small id="saved" role="status"></small></div></div>
 <hr><div class="flex"><button id="run">Открыть два чата ↓</button><button id="share" class="soft">Ссылка с моим прайсом</button></div>
 <small>В ссылке будут название, цены и рабочая неделя. Переписка и записи остаются в вашей сессии. Новый запуск создаст чистый календарь.</small>
 <input id="link" hidden readonly aria-label="Ссылка на пример"><div class="note" role="status" id="result"></div></section>
 <div id="live" hidden><p class="label">02 / Демо на 30 минут</p><h2 id="title"></h2>
-<p id="mode"></p><div class="pair"><label>Услуга<select id="svc"></select></label><label>День<select id="day"></select></label></div>
+<p id="mode"></p><div class="note" id="guide" role="status"></div><div class="pair"><label>Услуга<select id="svc"></select></label><label>День<select id="day"></select></label></div>
 <div class="pair"><section><h2>Клиент</h2><div id="c11" class="talk" role="log"></div>
 <div id="flash" role="status"></div><div id="ok11"></div><b id="choose">Выберите время</b><div class="flex" id="times"></div>
 <div id="user"></div></section>
@@ -112,7 +121,7 @@ header{background:var(--bg);border:0;padding-block:18px}main{max-width:1240px;pa
 <div class="flex"><button id="schedule" class="soft">Мои записи</button><button id="block" class="soft"></button></div>
 <label>Новая цена выбранной услуги, ₽<input type="number" min="0" max="10000000" id="price"></label><button class="soft" id="change">Изменить цену</button>
 <div id="owner"></div></section></div>
-<div class="note" id="error" role="status"></div>
+<div class="note" id="error" role="status"></div><button id="restart" hidden>Начать заново с моими настройками</button>
 <section><h2>Ваш календарь</h2><div id="calendar"></div>
 <details><summary>Черновик поста со свободными окнами</summary><textarea id="post" readonly></textarea><small>Обновляется с расписанием. В VK ничего не публикуется.</small></details></section>
 <a class="btn" href="#request">Хочу так в своей группе</a></div></div>
@@ -190,29 +199,52 @@ $('parse').onclick=()=>{
  if(valid.length){$('list').replaceChildren();valid.forEach(v=>row(...v))}
  $('parsed').textContent='Распознано услуг: '+valid.length+'. Проверьте длительность.'+(bad.length?' Не добавлены: '+bad.join(' / '):'');
 };
-function profile(){
+function profile(silent=false){
+ if(!$('studio').value.trim())throw Error('Введите название или своё имя в настройках примера');
  let hours={};
  days.forEach((_,j)=>{let a=[];for(let i=0;i<48;i++)if(on(cells[i*7+j])){let prev=a.at(-1);if(prev&&prev[1]===clock(i))prev[1]=clock(i+1);else a.push([clock(i),clock(i+1)])}hours[j]=a});
- let services=Array.from($('list').children,r=>{let [a,b,c]=r.children;if(![a,b,c].every(x=>x.reportValidity()))throw Error('Проверьте поля прайса');return {name:a.value.trim(),price:+b.value,minutes:+c.value}});
+ let services=Array.from($('list').children,r=>{let [a,b,c]=r.children;if(![a,b,c].every(x=>silent?x.checkValidity():x.reportValidity()))throw Error('Проверьте поля прайса');return {name:a.value.trim(),price:+b.value,minutes:+c.value}});
  if(!services.length||!Object.values(hours).some(a=>a.length))throw Error('Добавьте услугу и рабочее время');
+ if(services.some(s=>!s.name)||new Set(services.map(s=>s.name.toLowerCase())).size!==services.length)throw Error('Проверьте названия услуг — они должны отличаться');
  return {name:$('studio').value.trim(),timezone:tz,services,hours};
 }
 $('share').onclick=async()=>{
  try{let url=location.origin+'/#trial='+encodeURIComponent(JSON.stringify(profile()));$('link').hidden=false;$('link').value=url;$('link').select();await navigator.clipboard.writeText(url);$('result').textContent='Ссылка скопирована'}catch(e){$('result').textContent=$('link').hidden?e.message:'Скопируйте выделенную ссылку'}
 };
-if(location.hash.startsWith('#trial='))try{
- let p=JSON.parse(decodeURIComponent(location.hash.slice(7)));
- if(!Array.isArray(p.services)||!p.services.length||p.services.length>10)throw Error();
- new Intl.DateTimeFormat('ru',{timeZone:p.timezone});tz=p.timezone;
- $('studio').value=p.name;$('heading').textContent='Пример для «'+p.name+'»';
+const draftKey='studio-example-v1',shared=location.hash.startsWith('#trial=');
+let restored=false;
+function fill(p){
+ if(!p||!Array.isArray(p.services)||!p.services.length||p.services.length>10||
+    typeof p.name!=='string'||typeof p.timezone!=='string'||p.services.some(s=>!s||typeof s.name!=='string'||!Number.isInteger(s.price)||!Number.isInteger(s.minutes)))throw Error();
+ new Intl.DateTimeFormat('ru',{timeZone:p.timezone});
+ const flags=cells.map((b,i)=>(p.hours[i%7]||[]).some(([a,z])=>a<=clock(i/7|0)&&clock(i/7|0)<z));
+ if(!flags.some(Boolean))throw Error();
+ tz=p.timezone;$('studio').value=p.name;$('heading').textContent='Пример для «'+p.name+'»';
  $('list').replaceChildren();p.services.forEach(s=>row(s.name,s.price,s.minutes));
- cells.forEach((b,i)=>set(b,p.hours[i%7].some(([a,z])=>a<=clock(i/7|0)&&clock(i/7|0)<z)));
+ cells.forEach((b,i)=>set(b,flags[i]));
  $('quick').textContent='Попробовать бесплатно · '+p.name;
+}
+if(shared)try{
+ fill(JSON.parse(decodeURIComponent(location.hash.slice(7))));
+ restored=true;
 }catch{$('result').textContent='Не удалось прочитать ссылку. Проверьте настройки.'}
+else try{
+ let draft=JSON.parse(sessionStorage.getItem(draftKey));
+ if(draft){fill(draft.profile);restored=true;$('saved').textContent='Прайс и график восстановлены в этой вкладке.';
+ document.addEventListener('DOMContentLoaded',()=>{$('specialty').selectedIndex=draft.category})}
+}catch{}
+function saveExample(){
+ if(shared)return;
+ try{
+   sessionStorage.setItem(draftKey,JSON.stringify({profile:profile(true),category:$('specialty').selectedIndex}));
+   $('saved').textContent='Прайс и график сохранены до закрытия вкладки.';
+ }catch{$('saved').textContent='Текущие изменения не сохранены в браузере.'}
+}
 $('zone').textContent='Часовой пояс · '+tz;
 let key='',busy=false,moving=null,sid=1,offset=1;
 async function api(route,data){
  let r=await fetch('/demo/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ if(r.status===410){$('restart').hidden=false;throw Error('Время примера вышло. Можно снова открыть два чата с выбранным прайсом и графиком.')}
  let v=await r.json();if(!r.ok)throw Error(typeof v.detail==='string'?v.detail:'Проверьте названия, цены, длительность и расписание');return v;
 }
 function render(v){
@@ -251,6 +283,9 @@ async function act(kind,master=false,extra={}){
  if(kind!=='view')moving=null;
  render(v);$('error').textContent='';
  if(kind==='chat')$(master?'msg22':'msg11').value='';
+ if(!master&&v.pending[11])$('guide').textContent='Шаг 2 из 3 · Проверьте условия и нажмите «Подтвердить».';
+ else if(!master&&kind==='confirm'&&v.items.length)$('guide').textContent='Шаг 3 из 3 · Посмотрите уведомление мастеру и запись в календаре. Попробуйте её перенести.';
+ else if(!v.items.length&&!v.pending[11])$('guide').textContent='Выберите удобный день и нажмите на время в чате клиента.';
  if(v.pending[master?22:11])$(master?'ok22':'ok11').scrollIntoView({block:'nearest'});
  }catch(e){$('error').textContent=e.message;$('error').scrollIntoView({block:'nearest'})}
  finally{busy=false;$('live').inert=false}
@@ -263,7 +298,8 @@ async function run(){
  if(busy)return;busy=true;$('result').textContent='Готовим расписание…';
  try{
  let p=profile(),v=await api('start',p);key=v.key;sid=1;moving=null;
- $("attach").hidden=false;$("trialprofile").value=JSON.stringify(p);$("trialprofile").checked=false;
+ $('restart').hidden=true;saveExample();
+ $('guide').textContent='Шаг 1 из 3 · Нажмите на свободное время в чате клиента.';
  $('flash').textContent='';$('live').hidden=false;$('title').textContent=p.name;
  $('mode').textContent=(v.ai?'Пишите своими словами или нажимайте кнопки.':'Пробуйте кнопки. В этом режиме ИИ отключён.')+' Записи учебные, сообщений в VK не будет.';
  for(let id of [11,22]){
@@ -278,6 +314,76 @@ async function run(){
  }catch(e){$('result').textContent=e.message;$('result').scrollIntoView({block:'center'})}
  finally{busy=false}
 }
+const examples=[
+ ['Маникюр',[['Маникюр с покрытием',1800,120],['Педикюр',2200,120]]],
+ ['Брови и ресницы',[['Коррекция и окрашивание бровей',1200,60],['Ламинирование ресниц',2000,90]]],
+ ['Волосы',[['Стрижка',1600,60],['Укладка',1300,45],['Окрашивание корней',2900,120]]],
+ ['Косметология',[['Уход за лицом',2200,60],['Массаж лица',1500,45]]]
+];
+let changedList=restored;
+function kitState(index){
+ [...$('kits').children].forEach((button,i)=>button.setAttribute('aria-pressed',String(i===index)));
+}
+examples.forEach(([title,items],index)=>$('kits').append(btn(title,()=>{
+ if(changedList&&!confirm('Заменить заполненный список услуг? График останется прежним.'))return;
+ $('list').replaceChildren();items.forEach(item=>row(...item));
+ $('specialty').selectedIndex=index;kitState(index);changedList=false;
+ $('parsed').textContent='Это пример. Проверьте цены и длительность.';
+ refreshSummary();
+})));
+kitState(changedList?-1:0);
+function markEdited(){changedList=true;kitState(-1)}
+$('list').addEventListener('input',markEdited);
+$('list').addEventListener('click',e=>{if(e.target.tagName==='BUTTON')markEdited()});
+for(const id of ['parse','add'])$(id).addEventListener('click',markEdited);
+function refreshSummary(){
+ if(!$('trialprofile'))return;
+ $('lead-summary').textContent='';
+ if(!$('trialprofile').checked)return;
+ try{
+  const p=profile(true),days=Object.values(p.hours).filter(x=>x.length).length;
+  $('lead-summary').textContent=p.name+' · '+p.services.map(s=>s.name+' '+s.price+' ₽').join(', ')+' · рабочих дней: '+days+'. Проверьте настройки выше. Пробные записи не переносятся.';
+ }catch(e){$('lead-summary').textContent=e.message}
+}
+document.addEventListener('DOMContentLoaded',()=>{
+ const form=document.querySelector('#request form'),error=$('lead-error'),button=form.querySelector('button');
+ $('attach').hidden=false;
+ $('trialprofile').onchange=refreshSummary;
+ let timer;
+ const record=()=>{clearTimeout(timer);timer=setTimeout(saveExample,250)};
+ $('setup').addEventListener('input',record);
+ $('setup').addEventListener('click',record);
+ $('specialty').addEventListener('change',record);
+ new MutationObserver(()=>{record();refreshSummary()}).observe($('paint'),{subtree:true,attributes:true,attributeFilter:['aria-pressed']});
+ $('restart').onclick=run;
+ $('setup').addEventListener('input',refreshSummary);
+ $('setup').addEventListener('click',refreshSummary);
+ refreshSummary();
+ form.addEventListener('submit',async ev=>{
+  ev.preventDefault();if(button.disabled)return;
+  error.textContent='';button.disabled=true;button.textContent='Отправляем…';
+  try{
+   const data=new FormData(form);
+   if($('trialprofile').checked)data.set('trial_profile',JSON.stringify(profile()));
+   const deadline=ms=>typeof AbortSignal!=='undefined'&&AbortSignal.timeout?AbortSignal.timeout(ms):undefined;
+   const post=()=>fetch('/request',{method:'POST',body:data,headers:{Accept:'application/json'},signal:deadline(15000)});
+   let reply=await post();
+   if(reply.status===403){
+    const fresh=await fetch('/',{cache:'no-store',signal:deadline(10000)});
+    const token=new DOMParser().parseFromString(await fresh.text(),'text/html').querySelector('#request input[name=csrf_token]')?.value;
+    if(token){form.elements.csrf_token.value=token;data.set('csrf_token',token);reply=await post()}
+   }
+   const result=await reply.json().catch(()=>({}));
+   if(!reply.ok||!result.saved)throw Error(typeof result.detail==='string'?result.detail:'Заявка не подтверждена. Проверьте поля и попробуйте снова.');
+   clearTimeout(timer);
+   if(!shared)try{sessionStorage.removeItem(draftKey)}catch{}
+   location.assign('/request/thanks#request');
+  }catch(e){
+   error.textContent=e.name==='Error'?e.message:'Нет подтверждения от сервера. Проверьте соединение и отправьте ещё раз. Данные остались в форме.';
+   button.disabled=false;button.textContent='Отправить ещё раз';
+  }
+ });
+});
 $('run').onclick=$('quick').onclick=run;
 })();
 </script>

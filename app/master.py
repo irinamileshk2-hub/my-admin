@@ -114,6 +114,12 @@ def install_routes(app,db,admin,check,hidden,public_only):
         check(csrf_token)
         try:return invitation_result(access.invite(db,kind,label))
         except ValueError as exc:raise HTTPException(400,str(exc))
+    @app.post("/master-admin/leads/{lid}/invite")
+    def lead_invite(lid:int,csrf_token:str=Form(),_=Depends(admin)):
+        check(csrf_token)
+        try:return invitation_result(access.invite(db,lead_id=lid))
+        except ValueError as exc:return error_view("Приглашение недоступно",str(exc),"/master-admin/leads")
+
     @app.post("/master-admin/invites/{iid}/revoke")
     def revoke_invite(iid:int,csrf_token:str=Form(),_=Depends(admin)):
         check(csrf_token)
@@ -154,6 +160,10 @@ def install_routes(app,db,admin,check,hidden,public_only):
     def join(request:Request,raw:str):
         inv=access.inspect_invite(db,raw)
         if not inv:return error_view("Приглашение недоступно","Ссылка истекла, отозвана или уже использована. Если кабинет создан, войдите в него.",code=404)
+        if inv["lead_id"] and inv["purpose"]=="new":
+            leads=db.rows("SELECT vk_group,vk_profile FROM pilot_leads WHERE id=? AND status<>'closed'",(inv["lead_id"],))
+            if not leads:return error_view("Заявка закрыта","Запросите новую ссылку",code=404)
+            return render_join(request,raw,inv,group=leads[0]["vk_group"],vk_profile=leads[0]["vk_profile"])
         return render_join(request,raw,inv)
     @app.post("/join/{raw}")
     def join_submit(request:Request,raw:str,password:str=Form(),profile_json:str=Form(""),vk_group:str=Form(""),vk_profile:str=Form(""),csrf_token:str=Form()):
@@ -201,12 +211,17 @@ def install_routes(app,db,admin,check,hidden,public_only):
             work=f'<p>Группа VK {t["group_id"]} · {e(status)}</p><div class="row"><a class="btn" href="/studio/{t["id"]}">Открыть мой календарь</a><a class="btn secondary" href="https://vk.ru/club{t["group_id"]}" rel="noreferrer">Открыть VK ↗</a></div>'
         notice=""
         if t and status=="Подключён" and t["owner_id"]:
-            notice=f'<form method="post" action="/master/notification">{hidden(a)}<button class="secondary">Отправить пробное уведомление мне в VK</button></form><p class="muted">Сначала напишите в сообщения своей группы с личной страницы. Уведомление не использует LLM.</p><form method="post" action="/master/notification/verified">{hidden(a)}<button class="secondary">{"✓ Уведомление получено" if info["notification_checked"] else "Я получил(а) уведомление"}</button></form>'
+            notice=f'<form method="post" action="/master/notification">{hidden(a)}<button class="secondary">Отправить пробное уведомление мне в VK</button></form><p class="muted">Сначала напишите в сообщения своей группы с личной страницы. Это проверка доставки, клиентам ничего не отправляется.</p><form method="post" action="/master/notification/verified">{hidden(a)}<button class="secondary">{"✓ Уведомление получено" if info["notification_checked"] else "Я получил(а) уведомление"}</button></form>'
+        if not t:next_step="Проверьте прайс и график. Пока мы подключаем группу, можно пройти четыре коротких примера."
+        elif status!="Подключён":next_step="Ждём связи с VK. Пока связь не восстановлена, проверьте сообщения группы вручную."
+        elif not info["notification_checked"]:next_step="Напишите в свою группу и проверьте, что уведомление приходит в личные сообщения."
+        elif info["kind"]=="pilot" and not info["trial_started"]:next_step="Проверьте с нами пробную запись и отмену. После проверки начнутся 30 дней пилота."
+        else:next_step="Откройте раздел «Сегодня», чтобы увидеть ближайшую запись."
         shortcuts=f'<section class="row"><a class="btn" href="/studio/{t["id"]}/day">Сегодня</a><a class="btn secondary" href="/studio/{t["id"]}#calendar">Расписание</a><a class="btn secondary" href="/studio/{t["id"]}/openings">Пост с окошками</a><a class="btn secondary" href="/master/results?days=7">Итоги недели</a><a class="btn secondary" href="/studio/{t["id"]}/clients">Клиенты</a><a class="btn secondary" href="/studio/{t["id"]}/data.xlsx">Скачать мои данные · Excel</a></section>' if t else ""
         return page("Мой кабинет",f'''<div class="master-intro"><div class="topline"><div><h1>{e(t["name"] if t else p.name)}</h1><p class="muted">Мой администратор · {e(status)}</p></div><form method="post" action="/master/logout">{hidden(a)}<button class="secondary">Выйти</button></form></div>
-          {shortcuts}<section><div class="sectionhead"><h2>Ваш доступ</h2><span class="pill">Кабинет создан</span></div><label>Сохраните логин<input readonly value="{e(info["login"])}" onclick="this.select()"></label><p class="muted">В следующий раз используйте этот логин и пароль, который придумали сами.</p></section>
+          <p class="notice">{next_step}</p>{shortcuts}<section><div class="sectionhead"><h2>Ваш доступ</h2><span class="pill">Кабинет создан</span></div><label>Сохраните логин<input readonly value="{e(info["login"])}" onclick="this.select()"></label><p class="muted">В следующий раз используйте этот логин и пароль, который придумали сами.</p></section>
           <section><h2>Начало работы</h2><div class="steps"><div class="step"><span class="step-index">✓</span><div><b>Анкета заполнена</b><p class="muted">{len(p.services)} услуг · {len([d for d,v in p.hours.items() if v])} рабочих дней</p></div></div>
-          <div class="step"><span class="step-index">{"✓" if t else "2"}</span><div style="flex:1"><b>Подключение VK</b><p>{e(group)}</p>{work}</div></div>
+          <div class="step"><span class="step-index">{"✓" if status=="Подключён" else "2"}</span><div style="flex:1"><b>Подключение VK</b><p>{e(group)}</p>{work}</div></div>
           <div class="step"><span class="step-index">{"✓" if progress==len(LESSONS) else "3"}</span><div style="flex:1"><b>Познакомьтесь с администратором</b><p class="muted">4 коротких примера, без реальных записей и сообщений.</p><div class="progress"><span style="width:{100*progress/len(LESSONS):.0f}%"></span></div><a class="btn secondary" href="/master/learn">{"Повторить подсказки" if progress==len(LESSONS) else "Пройти обучение"}</a></div></div>
           <div class="step"><span class="step-index">{"✓" if info["notification_checked"] else "4"}</span><div style="flex:1"><b>Проверьте уведомления</b><p class="muted">{"Уведомления проверены" if info["notification_checked"] else "Доступно после подключения группы."}</p>{notice}</div></div></div></section>
           <section><h2>Пробное использование</h2><p>{e(trial)}</p><div class="row">{results}<a class="btn secondary" href="/master/feedback">Сообщить о проблеме / оставить отзыв</a></div></section>

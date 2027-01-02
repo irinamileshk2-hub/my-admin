@@ -318,6 +318,57 @@ class Core(unittest.TestCase):
         access.logout(self.db,activated)
         self.assertIsNone(access.session(self.db,activated))
 
+    def test_lead_to_account_with_and_without_settings(self):
+        from app import pilot,access
+        admin=self.desk()
+        for attached in (False,True):
+            client=TestClient(create_app(self.db,False,public_only=True),base_url="https://testserver")
+            home=client.get("/")
+            self.assertIn("Ваши данные всегда ваши",home.text)
+            owner="id773" if attached else "id774"
+            data=dict(name="Лена",specialty=pilot.SPECIALTIES[1],csrf_token=client.cookies[pilot.LEAD_COOKIE],
+                      vk_profile=f"https://m.vk.com/{owner}?from=test",vk_group="@club012")
+            if attached:data["trial_profile"]=self.master_profile().model_dump_json()
+            headers={"accept":"application/json"}
+            bad=client.post("/request",data=dict(data,vk_profile="bad / url"),headers=headers)
+            self.assertEqual(bad.status_code,400)
+            self.assertIn("личную страницу",bad.json()["detail"])
+            self.assertTrue(client.post("/request",data=data,headers=headers).json()["saved"])
+            lead=self.db.rows("SELECT * FROM pilot_leads WHERE contact_key=?",(owner,))[0]
+            link=f'/master-admin/leads/{lead["id"]}/invite'
+            self.assertEqual(client.post(link,data={"csrf_token":self.csrf}).status_code,404)
+            response=admin.post(link,data={"csrf_token":self.csrf})
+            path=re.search(r'/join/[a-zA-Z0-9_-]+',response.text).group()
+            view=client.get(path)
+            self.assertEqual(view.status_code,200)
+            args=dict(password="test-strong-phrase",csrf_token=client.cookies[access.FORM_COOKIE])
+            if attached:
+                self.assertNotIn('id="questionnaire"',view.text)
+            else:
+                self.assertIn("https://vk.com/"+owner,view.text)
+                self.assertIn("club012",view.text)
+                args.update(profile_json=self.master_profile().model_dump_json(),vk_group="club012",vk_profile=lead["vk_profile"])
+            self.assertEqual(client.post(path,data=args,follow_redirects=False).status_code,303)
+            account=access.session(self.db,client.cookies[access.COOKIE])
+            self.assertEqual(account["vk_profile"],"https://vk.com/"+owner)
+            self.assertEqual(account["vk_group"],"club012")
+            self.assertEqual(self.db.rows("SELECT draft_id FROM pilot_leads WHERE id=?",(lead["id"],))[0]["draft_id"],account["draft_id"])
+            self.assertEqual(client.get(path).status_code,404)
+        self.assertEqual(len(self.db.rows("SELECT id FROM onboarding")),2)
+
+    def test_reissue_or_close_invalidates_unused_lead_invitation(self):
+        from app import pilot,access
+        client=self.desk()
+        pilot.save_lead(self.db,"Мария",pilot.SPECIALTIES[2],"@master","")
+        lid=self.db.rows("SELECT id FROM pilot_leads")[0]["id"]
+        first=access.invite(self.db,lead_id=lid)
+        second=access.invite(self.db,lead_id=lid)
+        self.assertIsNone(access.inspect_invite(self.db,first))
+        self.assertTrue(access.inspect_invite(self.db,second))
+        client.post(f"/master-admin/leads/{lid}",data={"status":"closed","csrf_token":self.csrf})
+        self.assertIsNone(access.inspect_invite(self.db,second))
+        with self.assertRaises(ValueError):access.invite(self.db,lead_id=lid)
+
     def test_public_landing_and_lead_lifecycle(self):
         from app import pilot
         public=TestClient(create_app(self.db,False,public_only=True),base_url="https://testserver")

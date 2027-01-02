@@ -57,11 +57,17 @@ def verify(password,saved):
 # Fixed dummy verifier (same cost as real account) prevents cheap username enumeration.
 DUMMY="00"*16+":"+"00"*32
 
-def invite(db,kind="pilot",label="",draft_id=None,purpose="new"):
+def invite(db,kind="pilot",label="",draft_id=None,purpose="new",lead_id=None):
     if kind not in ("pilot","test") or purpose not in ("new","activate","reset") or len(label)>160:
         raise ValueError("Неверные параметры приглашения")
     raw=secret()
     with db.tx(True) as c:
+        if lead_id is not None:
+            lead=c.execute("SELECT * FROM pilot_leads WHERE id=? AND status<>'closed'",(lead_id,)).fetchone()
+            if not lead or purpose!="new" or draft_id is not None:raise ValueError("Заявка недоступна")
+            kind,label,draft_id="pilot",lead["name"],lead["draft_id"]
+            purpose="activate" if draft_id else "new"
+            c.execute("UPDATE master_invites SET revoked=1 WHERE lead_id=? AND used_at IS NULL",(lead_id,))
         if purpose!="new":
             draft=c.execute("SELECT kind FROM onboarding WHERE id=?",(draft_id,)).fetchone()
             if not draft:raise ValueError("Анкета не найдена")
@@ -71,9 +77,9 @@ def invite(db,kind="pilot",label="",draft_id=None,purpose="new"):
             # Only the latest account recovery or activation link is usable.
             c.execute("UPDATE master_invites SET revoked=1 WHERE draft_id=? AND used_at IS NULL",(draft_id,))
         elif draft_id is not None:raise ValueError("Неверное приглашение")
-        c.execute("""INSERT INTO master_invites(token_hash,kind,purpose,label,draft_id,created,expires)
-            VALUES(?,?,?,?,?,?,?)""",(digest(raw),kind,purpose,label.strip(),draft_id,stamp(utcnow()),
-                                     stamp(utcnow()+timedelta(days=2 if purpose=="reset" else 14))))
+        c.execute("""INSERT INTO master_invites(token_hash,kind,purpose,label,draft_id,created,expires,lead_id)
+            VALUES(?,?,?,?,?,?,?,?)""",(digest(raw),kind,purpose,label.strip(),draft_id,stamp(utcnow()),
+                                     stamp(utcnow()+timedelta(days=2 if purpose=="reset" else 14)),lead_id))
     return raw
 
 def valid_invite(c,raw):
@@ -88,6 +94,10 @@ def inspect_invite(db,raw):
 def validate_vk(value,required=False):
     value=value.strip()
     if not value and not required:return ""
+    if value.startswith("@"):value=value[1:]
+    if re.match(r"^(?:https?://)?(?:www\.|m\.)?vk\.(?:ru|com)/",value,re.I):
+        value=re.split(r"[?#]",value,1)[0]
+        value=re.sub(r"^(?:https?://)?(?:www\.|m\.)?vk\.(ru|com)/",lambda m:"https://vk."+m[1].lower()+"/",value,flags=re.I)
     if not re.fullmatch(r"(?:(?:https?://)?(?:www\.)?vk\.(?:ru|com)/)?[A-Za-z0-9_.-]{1,100}/?",value):
         raise ValueError("Укажите ссылку VK или числовой ID без дополнительных параметров")
     return value
@@ -99,6 +109,12 @@ def redeem(db,raw,password,profile=None,vk_group="",vk_profile=""):
         inv=valid_invite(c,raw)
         if not inv:raise ValueError("Ссылка недействительна или уже использована")
         draft_id=inv["draft_id"]
+        lead=None
+        if inv["lead_id"]:
+            lead=c.execute("SELECT * FROM pilot_leads WHERE id=? AND status<>'closed'",(inv["lead_id"],)).fetchone()
+            if not lead or lead["draft_id"]!=draft_id:raise ValueError("Запросите новую ссылку у администратора")
+        elif draft_id and inv["purpose"]=="activate":
+            lead=c.execute("SELECT * FROM pilot_leads WHERE draft_id=? AND status<>'closed'",(draft_id,)).fetchone()
         if inv["purpose"]=="new":
             if profile is None:raise ValueError("Заполните анкету")
             group=validate_vk(vk_group)
@@ -106,8 +122,8 @@ def redeem(db,raw,password,profile=None,vk_group="",vk_profile=""):
             draft_id=c.execute("INSERT INTO onboarding(kind,profile,created) VALUES(?,?,?) RETURNING id",
                 (inv["kind"],profile.model_dump_json(),stamp(utcnow()))).fetchone()["id"]
         elif inv["purpose"]=="activate":
-            group=validate_vk(vk_group)
-            owner=validate_vk(vk_profile)
+            group=lead["vk_group"] if lead else validate_vk(vk_group)
+            owner=lead["vk_profile"] if lead else validate_vk(vk_profile)
         else:group=owner=""
         if inv["purpose"]=="reset":
             account=c.execute("SELECT id FROM master_accounts WHERE draft_id=?",(draft_id,)).fetchone()
@@ -120,6 +136,9 @@ def redeem(db,raw,password,profile=None,vk_group="",vk_profile=""):
             login="master-"+secrets.token_hex(5)
             aid=c.execute("""INSERT INTO master_accounts(draft_id,login,password_hash,vk_group,vk_profile,created)
                 VALUES(?,?,?,?,?,?) RETURNING id""",(draft_id,login,hashed,group,owner,stamp(utcnow()))).fetchone()["id"]
+        if lead:
+            c.execute("UPDATE pilot_leads SET draft_id=?,status='contacted',vk_profile=?,vk_group=? WHERE id=?",
+                      (draft_id,owner,group,lead["id"]))
         c.execute("UPDATE master_invites SET used_at=?,draft_id=? WHERE id=?",(stamp(utcnow()),draft_id,inv["id"]))
         session=new_session(c,aid)
     return session
