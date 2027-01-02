@@ -66,3 +66,40 @@ esac
                     env={**os.environ,'PATH':folder+':'+os.environ['PATH'],'CLIENTS':clients})
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertEqual((p/'stopped').read_text().splitlines(),['n8n-n8n-1','n8n-prod','n8n-runners-prod']+(['postgres-prod'] if clients=='0' else []))
+
+class Monitor(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=r=Path(temp.name)
+        self.env=dict(os.environ,PATH=str(r)+":"+os.environ["PATH"],MY_ADMIN_DIR=str(r),MY_ADMIN_HEALTH_DIR=str(r/"state"),MY_ADMIN_BACKUP_DIR=str(r),MY_ADMIN_DEPLOY_LOCK=str(r/"deploy.lock"),MY_ADMIN_PREVIOUS_ENV=str(r/".env"))
+        (r/".env").write_text("fake")
+        (r/"docker").write_text("""#!/bin/bash
+case "$*" in
+  *"compose ps"*) echo "$4";;
+  inspect*) if [[ "$4" == "$FAIL" ]]; then echo unhealthy; else echo healthy; fi;;
+  *restart*) echo "$*" >> actions;;
+  *pg_dump*) echo dump;;
+  *pg_restore*) cat >/dev/null;;
+  *psql*) if [[ "$*" == *"my_admin_restore_"* ]]; then echo "$N"; else echo 6; fi;;
+esac
+""")
+        (r/"docker").chmod(0o700)
+    def invoke(self,name,*args,**kw):
+        return subprocess.run(["bash",str(scripts/name),*args],env=dict(self.env,**kw),capture_output=True,text=True)
+    def test_watch(self):
+        (self.root/".verified").touch()
+        self.assertEqual(self.invoke("watch-health.sh").returncode,0)
+        for _ in range(4):self.invoke("watch-health.sh",FAIL="db")
+        self.assertFalse((self.root/"actions").exists())
+        for _ in range(6):self.invoke("watch-health.sh",FAIL="public")
+        self.assertEqual((self.root/"actions").read_text().splitlines(),["compose restart --no-deps public"])
+        (self.root/".verified").unlink()
+        self.assertIn("BACKUP_OVERDUE",self.invoke("watch-health.sh").stdout)
+    def test_backup_verification(self):
+        failed=self.invoke("backup.sh","--verify-restore",N="5")
+        self.assertIn("MISMATCH",failed.stdout)
+        self.assertFalse((self.root/".verified").exists())
+        ok=self.invoke("backup.sh","--verify-restore",N="6")
+        self.assertEqual(ok.returncode,0,ok.stderr)
+        self.assertTrue((self.root/".verified").is_file())

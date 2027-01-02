@@ -18,11 +18,12 @@ def studio(c,tid):
     if not t:raise ValueError("Студия не найдена")
     return t
 
-def add(db,tid,service_id,start,client_name,peer=0,notify=False,phone="",repeat=0,wid=0):
+def add(db,tid,service_id,start,client_name,peer=0,notify=False,phone="",repeat=0,wid=0,*,connection=None):
     name=client_name.strip()
     if not name and not peer:raise ValueError("Укажите имя клиента или его VK ID")
     if len(name)>160 or not 0<=peer<2000000000:raise ValueError("Проверьте данные клиента")
-    with db.tx(True) as c:
+    from contextlib import nullcontext
+    with (nullcontext(connection) if connection is not None else db.tx(True)) as c:
         t=studio(c,tid)
         origin=None
         if repeat:

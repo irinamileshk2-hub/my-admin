@@ -14,6 +14,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from .store import Store, visit_price, validate_hours, utcnow, stamp, parse_dt, local_label
 from .agent import Agent, dialog_link
 from .vk import Workers, diagnose
+from .readiness import readiness
 from .reporter import run as run_reporter
 
 from .ui import e, page, calendar, services_panel, hours_panel
@@ -170,10 +171,10 @@ def create_app(db=None, start_workers=True, public_only=False):
     def studio(tid:int,week:str="",_=Depends(studio_access)):
         try:t=db.tenant(tid)
         except ValueError:raise HTTPException(404)
-        hand=db.rows("""SELECT peer,reason FROM attention WHERE tenant_id=?
-            UNION ALL SELECT peer,'Ручное обслуживание' AS reason FROM handoff h
-            WHERE tenant_id=? AND NOT EXISTS(SELECT 1 FROM attention a WHERE a.tenant_id=h.tenant_id AND a.peer=h.peer)""",(tid,tid))
-        hrows="".join(f'<form class="attention" method="post" action="/studio/{tid}/resume">{hidden(_)}<input type="hidden" name="peer" value="{h["peer"]}"><div><a href="{e(dialog_link(t["group_id"],h["peer"]))}">Диалог VK {h["peer"]}</a><br><small>{e(h["reason"])}</small></div><button class="secondary">Обработано / возобновить AI</button></form>' for h in hand)
+        hand={r["peer"]:r["reason"] for r in db.rows("SELECT peer,reason FROM attention WHERE tenant_id=?",(tid,))}
+        for r in db.rows("SELECT peer,until_at FROM handoff WHERE tenant_id=? AND (until_at IS NULL OR until_at>?)",(tid,stamp(utcnow()))):
+            hand[r["peer"]]="Вы отвечаете "+("до "+local_label(t,parse_dt(r["until_at"])) if r["until_at"] else "до ручного включения")
+        hrows="".join(f'<form class="attention" method="post" action="/studio/{tid}/resume">{hidden(_)}<input type="hidden" name="peer" value="{peer}"><div><a href="{e(dialog_link(t["group_id"],peer))}">Диалог VK {peer}</a> · <a href="/studio/{tid}/dialogs?peer={peer}">Управление</a><br><small>{e(reason)}</small></div><button class="secondary">Обработано / возобновить AI</button></form>' for peer,reason in hand.items())
         stats=db.rows("SELECT count(*) calls,coalesce(sum(input),0) inp,coalesce(sum(output),0) output_tokens,coalesce(sum(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END),0) errors FROM metrics WHERE tenant_id=?",(tid,))[0]
         queue=db.rows("SELECT count(*) n FROM outbox WHERE tenant_id=? AND sent=0",(tid,))[0]["n"]
         incoming=db.rows("SELECT count(*) n FROM inbox WHERE tenant_id=? AND done=0",(tid,))[0]["n"]
@@ -216,6 +217,7 @@ def create_app(db=None, start_workers=True, public_only=False):
             <p class="muted">Напоминание за сутки или за два часа для поздней записи. Уведомления об изменении записи работают независимо.</p><button>Сохранить настройки</button></form></section>'''
         body=f"""<div class="topline"><div><h1>{e(t["name"])}</h1><small>VK {t["group_id"]} · {e(t["timezone"])}</small></div><div class="row"><span class="pill {'off' if status!='Подключён' else ''}">{e(status)}</span><a class="btn secondary" href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту ↗</a></div></div>
         <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="/studio/{tid}/day">Сегодня</a><a href="#calendar">Календарь</a><a href="/studio/{tid}/clients">Клиенты</a><a href="/studio/{tid}/waiting">Лист ожидания</a><a href="/studio/{tid}/offers">Акции</a><a href="/studio/{tid}/data.xlsx">Скачать Excel</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="/studio/{tid}/openings">Пост с окошками</a><a href="#knowledge">База знаний</a><a href="#notifications">Уведомления</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
+        {readiness(db,t)}
         {calendar(db,t,week)}
         <div class="colflow">{services_panel(db,t,hidden(_))}{hours_panel(t,hidden(_))}</div>
         <div class="colflow"><section id="knowledge"><div class="sectionhead"><h2>База знаний</h2></div><p class="muted">Адрес, как добраться, условия записи и отмены, способы оплаты, частые вопросы. Бот использует этот текст в ответах клиентам.</p>
@@ -448,9 +450,22 @@ def create_app(db=None, start_workers=True, public_only=False):
         if peer is not None:
             rows=db.rows("SELECT id,peer,role,content FROM history WHERE tenant_id=? AND peer=? ORDER BY id DESC LIMIT 100",(tid,peer))
         else:rows=db.search_history(tid,q)
-        labels={"user":"Клиент","assistant":"Бот клиенту","owner_user":"Мастер","owner_assistant":"Бот мастеру","manual":"Ручной ответ мастера"}
+        labels={"suppressed":"Автоответ снят с отправки","user":"Клиент","assistant":"Бот клиенту","owner_user":"Мастер","owner_assistant":"Бот мастеру","manual":"Ручной ответ мастера"}
         items="".join(f'<section><small>{e(labels.get(r["role"],r["role"]))} · VK {r["peer"]} · # {r["id"]}</small><p style="white-space:pre-wrap">{e(r["content"])}</p><a href="{e(dialog_link(t["group_id"],r["peer"]))}">Открыть VK</a> · <a href="/studio/{tid}/dialogs?peer={r["peer"]}">История диалога</a></section>' for r in rows)
-        return page("Диалоги",f'<p><a href="/studio/{tid}">← Назад к студии</a></p><h1>Диалоги</h1><section><form method="get" action="/studio/{tid}/dialogs"><label>Фрагмент сообщения или VK ID<input name="q" value="{e(q)}" placeholder="Например: маникюр"></label><button>Найти</button></form><a href="/studio/{tid}/dialogs">Все последние сообщения</a></section>'+ (items or '<section>Ничего не найдено.</section>'),master=_.master)
+        control=""
+        if peer and rows:
+            pause=db.rows("SELECT until_at FROM handoff WHERE tenant_id=? AND peer=? AND (until_at IS NULL OR until_at>?)",(tid,peer,stamp(utcnow())))
+            state="Автоответы разрешены"
+            if pause:
+                until=pause[0]["until_at"]
+                state="Вы отвечаете "+("до "+local_label(t,parse_dt(until)) if until else "до ручного включения")
+            control=f"""<section><h2>{state}</h2><p>После вашего ответа от имени группы помощник молчит минимум 30 минут. Нужны события исходящих сообщений VK. После паузы он отвечает только на новые вопросы.</p>
+            <form class="row" method="post" action="/studio/{tid}/pause">{hidden(_)}<input type="hidden" name="peer" value="{peer}">
+            <button name="minutes" value="30">Я отвечу сама · 30 мин</button><button class="secondary" name="minutes" value="120">2 часа</button>
+            <button class="secondary" name="minutes" value="0">До моего включения</button></form>"""
+            if pause:control+=f'<form method="post" action="/studio/{tid}/resume">{hidden(_)}<input type="hidden" name="peer" value="{peer}"><button>Вернуть помощника</button></form>'
+            control+="</section>"
+        return page("Диалоги",f'<p><a href="/studio/{tid}">← Назад к студии</a></p><h1>Диалоги</h1><section><form method="get" action="/studio/{tid}/dialogs"><label>Фрагмент сообщения или VK ID<input name="q" value="{e(q)}" placeholder="Например: маникюр"></label><button>Найти</button></form><a href="/studio/{tid}/dialogs">Все последние сообщения</a></section>'+control+ (items or '<section>Ничего не найдено.</section>'),master=_.master)
     @app.post("/studio/{tid}/gap-reviewed")
     def gap_reviewed(tid:int,gap_at:str=Form(),csrf_token:str=Form(),_=Depends(studio_access)):
         check(csrf_token,_)
@@ -469,6 +484,15 @@ def create_app(db=None, start_workers=True, public_only=False):
         with db.tx(True) as c:
             if not c.execute("UPDATE outbox SET sent=2 WHERE tenant_id=? AND id=? AND sent=0 AND attempts>0 AND retry_at>?",(tid,eid,stamp(utcnow()))).rowcount:raise HTTPException(409,"Сообщение уже отправлено или повторяется. Обновите страницу.")
         return RedirectResponse(f"/studio/{tid}#inbox",303)
+    @app.post("/studio/{tid}/pause")
+    def take_over(tid:int,peer:int=Form(),minutes:int=Form(),csrf_token:str=Form(),_=Depends(studio_access)):
+        from .takeover import pause
+        check(csrf_token,_)
+        if minutes not in (0,30,120):raise HTTPException(400)
+        with db.tx(True) as c:
+            if not c.execute("SELECT 1 FROM history WHERE tenant_id=? AND peer=?",(tid,peer)).fetchone():raise HTTPException(404)
+            pause(db,c,tid,peer,minutes)
+        return RedirectResponse(f"/studio/{tid}/dialogs?peer={peer}",303)
     @app.post("/studio/{tid}/resume")
     def resume(tid:int,peer:int=Form(),csrf_token:str=Form(),_=Depends(studio_access)):
         check(csrf_token,_)

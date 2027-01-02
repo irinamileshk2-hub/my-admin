@@ -975,6 +975,107 @@ class Core(unittest.TestCase):
         a.process(self.tid,999,"Подтвердить","2",{"confirm":p},True)
         self.assertTrue(self.db.rows("SELECT * FROM blocks"))
         self.assertNotIn(self.start,self.db.available(self.tid,self.sid,self.day))
+    def test_operator_during_llm_and_immediate_resume(self):
+        t=self.db.tenant(self.tid)
+        event={"type":"message_new","event_id":"u","object":{"message":{"from_id":1,"peer_id":1,"text":"Цена"}}}
+        manual={"type":"message_reply","event_id":"m","object":{"peer_id":1,"random_id":888,"text":"Я отвечу"}}
+        receive(self.db,t,[event],"1")
+        def answer(*args):
+            receive(self.db,t,[manual,manual],"2")
+            with self.db.tx(True) as c:c.execute("DELETE FROM handoff WHERE tenant_id=?",(self.tid,))
+            return Decision(kind="answer",answer="Лишний ответ")
+        drain_inbox(self.db,Agent(self.db,Mock(side_effect=answer)),t)
+        self.assertFalse(self.db.rows("SELECT * FROM outbox"))
+        self.assertEqual([r["role"] for r in self.db.rows("SELECT role FROM history ORDER BY id")],["user","manual"])
+    def test_operator_timeout_and_echo(self):
+        t=self.db.tenant(self.tid)
+        a=Agent(self.db,Mock(return_value=Decision(kind="answer",answer="Ответ")))
+        a.process(self.tid,1,"цена","first")
+        row=self.db.rows("SELECT * FROM outbox")[0]
+        def outgoing(key,rid):
+            return {"type":"message_reply","event_id":key,"object":{"peer_id":1,"random_id":rid,"text":"Ответ"}}
+        receive(self.db,t,[outgoing("echo",row["random_id"])],"1")
+        self.assertFalse(self.db.rows("SELECT * FROM handoff"))
+        nonce=self.plan(self.tid,1,self.sid)
+        receive(self.db,t,[outgoing("master",0)],"2")
+        self.assertEqual(self.db.rows("SELECT sent FROM outbox")[0]["sent"],2)
+        a.process(self.tid,1,"да","next",{"confirm":nonce})
+        self.assertFalse(self.active())
+        self.assertFalse(self.db.rows("SELECT * FROM pending"))
+        self.assertEqual(len(self.db.rows("SELECT * FROM outbox")),1)
+        a.process(self.tid,2,"цена","other")
+        a.process(self.second,1,"цена","another")
+        self.assertEqual(a.model.call_count,3)
+        with self.db.tx(True) as c:c.execute("UPDATE handoff SET until_at=?",(stamp(utcnow()-timedelta(seconds=1)),))
+        a.process(self.tid,1,"цена","back")
+        self.assertEqual(a.model.call_count,4)
+        self.assertEqual(sum(m["role"]=="assistant" for m in a.model.call_args.args[1]["history"]),1)
+    def test_control_day_and_pause(self):
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"secret"}):
+            client=TestClient(create_app(self.db,False));client.auth=("admin","secret")
+            base=f"/studio/{self.tid}"
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',client.get(base).text)[1]
+            def post(path,**kw):return client.post(base+path,data=dict(kw,csrf_token=csrf))
+            self.book()
+            with self.db.tx(True) as c:self.db.record(c,self.tid,1,"user","Цена")
+            self.assertIn("Вернуть помощника",post("/pause",minutes=0,peer=1).text)
+            self.assertEqual(post("/pause",minutes=30,peer=99).status_code,404)
+            receive(self.db,self.db.tenant(self.tid),[{"type":"message_reply","event_id":"x","object":{"peer_id":1,"text":"вижу"}}],"8")
+            self.assertIsNone(self.db.rows("SELECT until_at FROM handoff")[0]["until_at"])
+            post("/resume",peer=1)
+            self.assertFalse(self.db.rows("SELECT * FROM handoff"))
+            self.assertIn("Открыть день снова",post("/day",day=self.day,mode="close").text)
+            self.assertFalse(self.db.available(self.tid,self.sid,self.day))
+            self.assertEqual(len(self.active()),1)
+            self.assertIn("Закрыто",client.get(base+"?week="+self.day).text)
+            post("/day",day=self.day,mode="open")
+            self.assertTrue(self.db.available(self.tid,self.sid,self.day))
+            self.assertEqual(len(self.active()),1)
+            self.assertIn("Перенос записей",client.get(base+"/import").text)
+    def test_transfer_conflicts_and_price(self):
+        from app.transfer import batch
+        from datetime import date
+        d=date.fromisoformat(self.day).strftime("%d.%m.%Y")
+        raw=f"{d};14:00;Оля;Маникюр;+7000\n{d}\t10:00\tАня\tМаникюр"
+        rows,key=batch(self.db,self.tid,raw)
+        self.assertFalse(self.active())
+        with self.assertRaises(ValueError):batch(self.db,self.tid,raw.replace("Оля","Лена"),key)
+        self.book()
+        with self.assertRaises(ValueError):batch(self.db,self.tid,raw,key)
+        self.assertEqual(len(self.active()),1)
+        with self.assertRaises(ValueError):batch(self.db,self.tid,raw.replace("10:00","14:30"))
+        raw=raw.replace("10:00","16:00")
+        _,key=batch(self.db,self.tid,raw)
+        batch(self.db,self.tid,raw,key)
+        self.assertEqual(len(self.active()),3)
+        with self.assertRaises(ValueError):batch(self.db,self.tid,raw,key)
+        self.assertFalse(self.db.rows("SELECT * FROM outbox"))
+    def test_early_warning(self):
+        from app.readiness import issues
+        t=self.db.tenant(self.tid)
+        with self.db.tx(True) as c:
+            self.db.enqueue(c,self.tid,1,"text")
+        self.assertFalse(any("трёх минут" in x for x in issues(self.db,t,utcnow())))
+        self.assertTrue(any("трёх минут" in x for x in issues(self.db,t,utcnow()+timedelta(minutes=4))))
+    def test_opening_alert_after_cancellation(self):
+        from app import manual,readiness
+        client=self.desk()
+        aid=manual.add(self.db,self.tid,self.sid,self.day+"T10:00","Оля")
+        client.post(self.path+"/waiting",data=dict(sid=self.sid,contact="123",name="Анна",wanted=self.day,earliest="10:00",latest="10:30",csrf_token=self.csrf))
+        t=self.db.tenant(self.tid)
+        readiness.notify_openings(self.db,t)
+        self.assertFalse(self.db.rows("SELECT * FROM outbox"))
+        manual.change(self.db,self.tid,aid)
+        for _ in range(2):readiness.notify_openings(self.db,t)
+        self.assertEqual(self.db.rows("SELECT peer FROM outbox"),[{"peer":999}])
+        self.assertFalse(self.active())
+    def test_missing_reply_events(self):
+        from app.readiness import check_vk
+        with self.db.tx(True) as c:c.execute("UPDATE tenants SET token='sample' WHERE id=?",(self.tid,))
+        with patch("builtins.print"),patch("httpx.Client"),patch("app.vk.api",return_value={"events":{"message_new":1}}) as api_mock:
+            self.assertFalse(check_vk(self.db))
+            api_mock.return_value["events"]["message_reply"]=1
+            self.assertTrue(check_vk(self.db))
     def test_inbox_dedup(self):
         event={"type":"message_new","event_id":"x","object":{"message":{"from_id":1,"peer_id":1,"text":"Привет"}}}
         t=self.db.tenant(self.tid)

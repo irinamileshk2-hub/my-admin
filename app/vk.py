@@ -1,4 +1,5 @@
 """VK Long Poll workers and persistent delivery queue, one worker per community."""
+from . import takeover
 import hashlib
 import json
 import logging
@@ -60,11 +61,16 @@ def receive(db,t,updates,cursor,gap=False):
                     gap=True
                     log.warning("Malformed VK message event tenant=%s",t["id"])
                 continue
-            if event["type"]=="message_reply" and msg.get("random_id",0):continue
             mid=msg.get("conversation_message_id") or msg.get("id")
             raw=json.dumps(event)
             key=event.get("event_id") or (f"{event['type']}:{peer}:{mid}" if mid else hashlib.sha256(raw.encode()).hexdigest())
-            c.execute("INSERT INTO inbox(tenant_id,event_key,event,received) VALUES(?,?,?,?) ON CONFLICT(tenant_id,event_key) DO NOTHING",(t["id"],str(key),raw,stamp(utcnow())))
+            inserted=c.execute("INSERT INTO inbox(tenant_id,event_key,event,received) VALUES(?,?,?,?) ON CONFLICT(tenant_id,event_key) DO NOTHING",(t["id"],str(key),raw,stamp(utcnow())))
+            if inserted.rowcount:
+                if event["type"]=="message_reply":
+                    takeover.outgoing(db,c,t["id"],msg)
+                    c.execute("UPDATE inbox SET done=1 WHERE tenant_id=? AND event_key=?",(t["id"],str(key)))
+                elif msg.get("from_id")==peer and takeover.paused(c,t["id"],peer):
+                    takeover.consume(db,c,t["id"],peer,str(key),msg.get("text") or "Сообщение без текста")
         c.execute("UPDATE tenants SET cursor=?,last_poll_at=?,poll_gap_at=CASE WHEN ?=1 THEN ? ELSE poll_gap_at END WHERE id=?",
                   (str(cursor),stamp(utcnow()),int(gap),stamp(utcnow()),t["id"]))
     return True
@@ -81,7 +87,7 @@ def inbox_failure(db,t,row,exc,peer):
                 c.execute("""INSERT INTO attention(tenant_id,peer,reason,opened) VALUES(?,?,?,?)
                   ON CONFLICT(tenant_id,peer) DO UPDATE SET reason=excluded.reason,opened=excluded.opened""",
                   (t["id"],peer,"Не удалось обработать входящее сообщение",stamp(utcnow())))
-                c.execute("INSERT INTO handoff VALUES(?,?) ON CONFLICT(tenant_id,peer) DO NOTHING",(t["id"],peer))
+                takeover.pause(db,c,t["id"],peer,0)
                 db.enqueue(c,t["id"],t["owner_id"],master_notice(t,peer,"Не удалось обработать сообщение. Проверьте диалог в VK."),
                            dedup=f'inbox-error:{t["id"]}:{row["id"]}')
             log.error("Inbox quarantined tenant=%s id=%s error=%s",t["id"],row["id"],reason)
@@ -99,10 +105,7 @@ def drain_inbox(db,agent,t,limit=50):
             msg=event["object"].get("message",event["object"]);peer=msg["peer_id"]
             if event["type"]=="message_reply":
                 with db.tx(True) as c:
-                    if not c.execute("SELECT 1 FROM outbox WHERE tenant_id=? AND peer=? AND body=? ORDER BY id DESC LIMIT 1",(t["id"],peer,msg.get("text",""))).fetchone():
-                        c.execute("INSERT INTO handoff VALUES(?,?) ON CONFLICT(tenant_id,peer) DO NOTHING",(t["id"],peer))
-                        c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(t["id"],peer))
-                        db.record(c,t["id"],peer,"manual",str(msg.get("text") or "Сообщение без текста"))
+                    takeover.outgoing(db,c,t["id"],msg)
                     c.execute("UPDATE inbox SET done=1,last_error=NULL WHERE id=?",(row["id"],))
                 continue
             elif msg.get("from_id")==peer:
@@ -133,7 +136,11 @@ def drain_outbox(db,client,t):
         if not db.rows("SELECT 1 FROM outbox WHERE id=? AND sent=0",(row["id"],)):continue
         if row["dedup"] and row["dedup"].startswith("remind:"):
             booking_id=int(row["dedup"].rsplit(":",1)[-1])
-            if not current["reminders_enabled"] or not db.rows("SELECT 1 FROM appointments WHERE tenant_id=? AND id=? AND active=1 AND start>?",(t["id"],booking_id,stamp(utcnow()))):
+            if not current["reminders_enabled"] or not db.rows("SELECT 1 FROM appointments WHERE tenant_id=? AND id=? AND active=1 AND start>?",(t["id"],booking_id,stamp(utcnow()+timedelta(minutes=10)))):
+                skip_delivery(db,row);continue
+        if (row["dedup"] or "").startswith("opening:"):
+            wid=int(row["dedup"].split(":")[2])
+            if row["peer"]!=current["owner_id"] or row["queued"]<stamp(utcnow()-timedelta(minutes=10)) or not db.rows("SELECT 1 FROM waiting WHERE tenant_id=? AND id=? AND closed=0 AND matched=1",(t["id"],wid)):
                 skip_delivery(db,row);continue
         if row["dedup"] and row["dedup"].startswith("morning:"):
             from zoneinfo import ZoneInfo
@@ -141,7 +148,12 @@ def drain_outbox(db,client,t):
                 skip_delivery(db,row);continue
         params={"peer_id":row["peer"],"message":row["body"],"random_id":row["random_id"]}
         if row["keyboard"]:params["keyboard"]=row["keyboard"]
-        try:api(client,current,"messages.send",**params)
+        with db.tx(True) as c:
+            if (row["dedup"] or "").startswith(("reply:","remind:")) and takeover.paused(c,t["id"],row["peer"]):
+                c.execute("UPDATE outbox SET retry_at=? WHERE id=? AND sent=0",(stamp(utcnow()+timedelta(seconds=60)),row["id"]))
+                continue
+            if not c.execute("UPDATE outbox SET attempted_at=? WHERE id=? AND sent=0",(stamp(utcnow()),row["id"])).rowcount:continue
+        try:vk_id=api(client,current,"messages.send",**params)
         except Exception as exc:
             error=vk_hint(exc)
             log.warning("Delivery tenant=%s id=%s failed: %s",t["id"],row["id"],error)
@@ -149,7 +161,9 @@ def drain_outbox(db,client,t):
                 c.execute("UPDATE outbox SET attempts=attempts+1,retry_at=?,last_error=? WHERE id=?",
                     (stamp(utcnow()+timedelta(seconds=min(300,5*2**min(row["attempts"],6)))),error,row["id"]))
         else:
-            with db.tx(True) as c:c.execute("UPDATE outbox SET sent=1,last_error=NULL WHERE id=?",(row["id"],))
+            with db.tx(True) as c:
+                c.execute("UPDATE history SET role='assistant' WHERE reply_key=? AND role='suppressed'",(row["dedup"],))
+                c.execute("UPDATE outbox SET sent=1,last_error=NULL,vk_id=? WHERE id=?",(vk_id if type(vk_id) is int else None,row["id"]))
 
 def reminders(db,t,now=None):
     from zoneinfo import ZoneInfo
@@ -162,7 +176,7 @@ def reminders(db,t,now=None):
             # One reminder: 24h in advance for early bookings, otherwise 2h.
             # Late bookings need no immediate duplicate of the confirmation.
             lead=timedelta(hours=24) if created is None or created<=start-timedelta(hours=24) else timedelta(hours=2)
-            if t["reminders_enabled"] and (created is None or created<=start-lead) and now+timedelta(minutes=10)<start<=now+lead:
+            if r["peer"] and t["reminders_enabled"] and (created is None or created<=start-lead) and now+timedelta(minutes=10)<start<=now+lead:
                 label="💬 КЛИЕНТ · " if t["group_id"]==int(os.getenv("DEMO_GROUP_ID","244643963")) and r["peer"]==t["owner_id"] else ""
                 db.enqueue(c,t["id"],r["peer"],label+f'Напоминаем о записи: {r["service_name"]}, {local_label(t,start)}.',
                            dedup=f'remind:{t["id"]}:{r["id"]}')
@@ -250,12 +264,16 @@ class Workers:
 
     def deliver(self,tid):
         with httpx.Client(timeout=15) as client:
-            last_reminder=0
+            last_reminder=last_wait=0
             def work(t):
-                nonlocal last_reminder
+                nonlocal last_reminder,last_wait
                 if time.monotonic()-last_reminder>=30:
                     reminders(self.db,t);last_reminder=time.monotonic()
                 drain_outbox(self.db,client,t)
+                if time.monotonic()-last_wait>=300:
+                    from .readiness import notify_openings
+                    last_wait=time.monotonic()
+                    notify_openings(self.db,t)
             self.loop(tid,"deliver",work,1)
 
     def loop(self,tid,lane,fn,interval):
@@ -278,6 +296,12 @@ def diagnose(t, configure=False):
             perms=api(client,t,"groups.getTokenPermissions")
             result.append("Ключ принят VK; разрешения: "+", ".join(str(p.get("name","")) for p in perms.get("permissions",[])))
         except Exception as exc:result.append(vk_hint(exc))
+        try:
+            settings=api(client,t,"groups.getLongPollSettings",group_id=t["group_id"])
+            events=settings.get("events",{})
+            for key,label in (("message_new","Входящие сообщения"),("message_reply","Ручные ответы мастера")):
+                result.append(label+(" включены" if settings.get("is_enabled",settings.get("enabled",True)) and events.get(key) else " отключены. Включите "+key+" в настройках Long Poll"))
+        except Exception as exc:result.append("Не удалось проверить события: "+vk_hint(exc))
         if configure:
             try:
                 settings=api(client,t,"groups.getLongPollSettings",group_id=t["group_id"])

@@ -269,6 +269,10 @@ class Agent:
         elif demo and text.startswith("/клиент "):
             owner=False;text=text[len("/клиент "):].strip()
         label=("💬 МАСТЕР · " if owner else "💬 КЛИЕНТ · ") if demo else ""
+        from .takeover import consume
+        if not owner:
+            with self.db.tx(True) as c:
+                if consume(self.db,c,tid,peer,event_id,text):return
         if payload:
             try:
                 token=json.loads(payload) if isinstance(payload,str) else payload
@@ -283,18 +287,12 @@ class Agent:
                     if c.execute("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)).fetchone(): return
                     latest=c.execute("SELECT enabled,owner_id,token FROM tenants WHERE id=?",(tid,)).fetchone()
                     if not latest or any(latest[k]!=t[k] for k in ("enabled","owner_id","token")):raise WorkDeferred()
+                    if not owner and consume(self.db,c,tid,peer,event_id,text):return
                     body,changed=self.db.confirm(c,tid,peer,nonce,owner)
                     self.finish(c,t,peer,event_id,text,body,owner=owner,label=label)
                     if changed and not owner:
                         self.db.enqueue(c,tid,t["owner_id"],master_notice(t,peer,f"Изменение записи: {body}"),dedup=f"owner:{tid}:{event_id}")
                 return
-        if self.db.rows("SELECT 1 FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer)) and not owner:
-            with self.db.tx(True) as c:
-                row=c.execute("SELECT done FROM inbox WHERE tenant_id=? AND event_key=?",(tid,event_id)).fetchone()
-                if row and row["done"]:return
-                self.db.record(c,tid,peer,"user",text)
-                c.execute("UPDATE inbox SET done=1 WHERE tenant_id=? AND event_key=?",(tid,event_id))
-            return
         if self.db.rows("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)):return
         services=self.db.services(tid)
         own=self.db.rows("""SELECT id,service_id,service_name,price,start,"end" FROM appointments
@@ -326,6 +324,7 @@ class Agent:
         with self.db.tx(True) as c:
             if c.execute("SELECT 1 FROM outbox WHERE dedup=?",(f"reply:{tid}:{event_id}",)).fetchone(): return
             latest=c.execute("SELECT * FROM tenants WHERE id=?",(tid,)).fetchone()
+            if not owner and consume(self.db,c,tid,peer,event_id,text):return
             fields=("enabled","token","owner_id","timezone","hours","faq","name")
             if not latest or any(latest[k]!=t[k] for k in fields):raise WorkDeferred()
             catalog=[dict(r) for r in c.execute("SELECT id,name,price,minutes FROM services WHERE tenant_id=? AND active=1 ORDER BY id",(tid,))]
@@ -336,7 +335,6 @@ class Agent:
             except (ValueError,TypeError,KeyError,OverflowError):
                 body,kb,notify="Не удалось однозначно определить действие. Уточните, пожалуйста, услугу и время.",None,False
             if failed:
-                c.execute("DELETE FROM handoff WHERE tenant_id=? AND peer=?",(tid,peer))
                 body="Сейчас помощник временно недоступен. Мы передадим вопрос мастеру." if t["owner_id"] and not owner else "Помощник временно недоступен. Попробуйте позже."
                 if owner:notify=False
             if notify and not owner:
@@ -355,7 +353,7 @@ class Agent:
     def finish(self,c,t,peer,event_id,text,body,kb=None,owner=False,label=""):
         tid=t["id"]
         self.db.record(c,tid,peer,"owner_user" if owner else "user",text)
-        self.db.record(c,tid,peer,"owner_assistant" if owner else "assistant",body)
+        self.db.record(c,tid,peer,"owner_assistant" if owner else "assistant",body,f"reply:{tid}:{event_id}")
         self.db.enqueue(c,tid,peer,label+body,kb,f"reply:{tid}:{event_id}")
 
     def act(self,c,t,peer,d,services,own,owner,now=None,text=""):

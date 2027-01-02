@@ -70,6 +70,7 @@ if [ "${MY_ADMIN_SKIP_EXTERNAL_PROBE:-0}" != 1 ]; then
 fi
 docker compose exec -T app python -m app.reporter || echo PILOT_REPORT_REQUIRES_ATTENTION
 docker compose ps
+docker compose exec -T app python -m app.readiness || echo VK_EVENTS_REVIEW_REQUIRED
 echo MY_ADMIN_INSTALL_OK
 if [ "${MY_ADMIN_LIVE_TEST:-0}" = 1 ]; then
   docker compose exec -T app python -m app.acceptance || echo LIVE_ACCEPTANCE_REQUIRES_ATTENTION

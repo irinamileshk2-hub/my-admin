@@ -130,16 +130,22 @@ CREATE TABLE IF NOT EXISTS metrics (
 
 # Additive migrations keep the previous release compatible with existing data.
 ADDITIONS={
+    "waiting":{"matched":"INTEGER NOT NULL DEFAULT 0"},
+    "blocks":{"closed_day":"TEXT"},
+    "handoff":{"until_at":"TEXT"},
     "master_invites":{"lead_id":"BIGINT REFERENCES pilot_leads(id)"},
     "pilot_leads":{"draft_id":"BIGINT REFERENCES onboarding(id)"},
     "master_accounts":{"trial_started":"TEXT"},
-    "history":{"created":"TEXT"},
+    "history":{"created":"TEXT","reply_key":"TEXT"},
     "appointments":{"created":"TEXT","outcome":"TEXT NOT NULL DEFAULT ''","origin":"INTEGER","client_name":"TEXT NOT NULL DEFAULT ''"},
     "tenants":{"poll_gap_at":"TEXT","last_poll_at":"TEXT","morning_enabled":"INTEGER NOT NULL DEFAULT 1","morning_hour":"INTEGER NOT NULL DEFAULT 8","reminders_enabled":"INTEGER NOT NULL DEFAULT 1"},
     "inbox":{"attempts":"INTEGER NOT NULL DEFAULT 0","retry_at":"TEXT NOT NULL DEFAULT ''","last_error":"TEXT","received":"TEXT"},
-    "outbox":{"last_error":"TEXT","queued":"TEXT"},
+    "outbox":{"vk_id":"INTEGER","attempted_at":"TEXT","last_error":"TEXT","queued":"TEXT"},
 }
 QUEUE_INDEXES=(
+    "CREATE INDEX IF NOT EXISTS history_reply_key ON history(reply_key)",
+    "CREATE INDEX IF NOT EXISTS outbox_vk_echo ON outbox(tenant_id,peer,random_id)",
+    "CREATE INDEX IF NOT EXISTS outbox_vk_id ON outbox(tenant_id,peer,vk_id)",
     "CREATE INDEX IF NOT EXISTS inbox_pending ON inbox(tenant_id,done,id)",
     "CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(tenant_id,sent,id)",
     "CREATE INDEX IF NOT EXISTS outbox_peer ON outbox(tenant_id,peer,sent,id)",
@@ -386,8 +392,8 @@ class Store:
             VALUES(?,?,?,?,?,?,?) ON CONFLICT(dedup) DO NOTHING""",(tid,peer,body,json.dumps(keyboard,ensure_ascii=False) if keyboard else None,
                                      secrets.randbelow(2**31-1)+1,dedup,stamp(utcnow())))
 
-    def record(self,c,tid,peer,role,content):
-        c.execute("INSERT INTO history(tenant_id,peer,role,content,created) VALUES(?,?,?,?,?)",(tid,peer,role,content,stamp(utcnow())))
+    def record(self,c,tid,peer,role,content,reply_key=None):
+        c.execute("INSERT INTO history(tenant_id,peer,role,content,created,reply_key) VALUES(?,?,?,?,?,?)",(tid,peer,role,content,stamp(utcnow()),reply_key))
 
 def minute_of_day(value):
     if value=="24:00":return 1440

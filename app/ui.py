@@ -60,11 +60,13 @@ def calendar(db,t,week):
     monday=selected-timedelta(days=selected.weekday());sunday=monday+timedelta(days=6)
     begin=datetime.combine(monday,time.min,tz);end=begin+timedelta(days=7)
     bookings=db.rows('SELECT a.id,a.service_name,a.price,a.peer,a.client_name,a.start,a."end",a.origin,a.outcome FROM appointments a WHERE a.tenant_id=? AND a.active=1 AND a.start<? AND a."end">? ORDER BY a.start',(tid,stamp(end),stamp(begin)))
-    blocks=db.rows('SELECT id,start,"end" FROM blocks WHERE tenant_id=? AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
+    blocks=db.rows('SELECT id,start,"end",closed_day FROM blocks WHERE tenant_id=? AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
     days=[monday+timedelta(days=i) for i in range(7)]
     from .portable import client_ref, OUTCOMES
     names={r["ref"]:r["name"] for r in db.rows("SELECT ref,name FROM contacts WHERE tenant_id=?",(tid,))}
-    bands=[work_windows(t,d) for d in days]
+    closed={r["closed_day"] for r in blocks if r["closed_day"]}
+    blocks=[r for r in blocks if not r["closed_day"]]
+    bands=[[] if str(d) in closed else work_windows(t,d) for d in days]
     # Show a compact working day but extend it for non-standard hours or bookings.
     low,high=8*60,20*60
     for i,d in enumerate(days):
@@ -79,7 +81,7 @@ def calendar(db,t,week):
         start=max(low,(a-midnight).total_seconds()/60);stop=min(high,(b-midnight).total_seconds()/60)
         if stop<=start:return None
         return f'top:{(start-low)*scale:.1f}px;height:{(stop-start)*scale:.1f}px'
-    heads='<div class="cal-head"><small>Время</small></div>'+''.join(f'<div class="cal-head {"today" if d==today else ""}"><small>{DAYS[i]}</small><b>{d.day:02}.{d.month:02}</b></div>' for i,d in enumerate(days))
+    heads='<div class="cal-head"><small>Время</small></div>'+''.join(f'<div class="cal-head {"today" if d==today else ""}"><small>{DAYS[i]}</small><a href="/studio/{tid}/day?day={d}"><b>{d.day:02}.{d.month:02}</b>{" · Закрыто" if str(d) in closed else ""}</a></div>' for i,d in enumerate(days))
     axis=f'<div class="axis" style="height:{height}px">'+''.join(f'<span style="top:{(m-low)*scale:.1f}px">{hour_label(m)}</span>' for m in range(low,high,60))+'</div>'
     cols=[]
     for i,d in enumerate(days):

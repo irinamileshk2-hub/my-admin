@@ -100,6 +100,9 @@ def report():
         projects=run("docker","compose","ls","--all","--quiet"),containers=containers(),
         public_url_configured=run("grep","-Fxc","PUBLIC_BASE_URL=https://"+DOMAIN,str(root/".env"))=="1",
         demo_installed=(root/"app/demo.html").is_file(),public=health(8791),operator=health(8790),
+        watch_timer=run("systemctl","is-active","my-admin-watch.timer"),
+        watch_result=run("systemctl","show","my-admin-watch.service","--property=Result","--value"),
+        verified_backup=bool(run("find","/opt/my-admin-backups/.verified","-mmin","-1800","-print")),
         backup_timer=run("systemctl","is-active","my-admin-backup.timer"),
         newest_dump_utc=datetime.datetime.fromtimestamp(max(p.stat().st_mtime for p in files),datetime.timezone.utc).isoformat() if files else None)
 

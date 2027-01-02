@@ -1,5 +1,5 @@
 """Master tools using the same studio permission and calendar as the main cabinet."""
-from datetime import date, timedelta, time
+from datetime import datetime, date, timedelta, time
 from zoneinfo import ZoneInfo
 from fastapi import Depends, Form, HTTPException
 from fastapi.responses import Response, RedirectResponse
@@ -18,6 +18,9 @@ def install(app,db,access,check,hidden,studio,page):
         return Response(portable.workbook(db,tid),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition":f'attachment; filename="my-admin-{tid}-{utcnow():%Y%m%d}.xlsx"'})
 
+    from .transfer import install as transfer_routes
+    transfer_routes(app,db,access,check,hidden,studio,page)
+
     def directory(tid):
         with db.tx() as c:return portable.customers(c,tid)
 
@@ -28,6 +31,7 @@ def install(app,db,access,check,hidden,studio,page):
         body=f"""<form class="row"><label>Имя, телефон или VK<input name="q" value="{e(q)}"></label><button>Найти</button>
         <a class="btn secondary" href="/studio/{tid}/data.xlsx">Скачать данные Excel</a></form>
         <p class="muted">Файл содержит данные всех клиентов, включая записи за всё время, независимо от поиска.</p>"""
+        body+=f'<a class="btn secondary" href="/studio/{tid}/import">Перенести записи из таблицы</a>'
         cards=[]
         for ref,p in directory(tid).items():
             if q.strip().casefold() not in " ".join([ref,p["name"],p["phone"]]).casefold():continue
@@ -120,7 +124,7 @@ def install(app,db,access,check,hidden,studio,page):
     def waiting(tid:int,_=Depends(access)):
         t=studio(tid)
         day=today(t)
-        body=f"""<p>Окна проверяются при открытии страницы. Свяжитесь с клиентом и создайте запись после согласования. Автоматических сообщений и брони нет.</p>
+        body=f"""<p>Окна проверяются при открытии страницы. При подключённом VK помощник также проверяет лист каждые пять минут и сообщает вам о подходящем времени. Свяжитесь с клиентом и создайте запись после согласования. Автоматических сообщений и брони нет.</p>
         <form method="post">{hidden(_)}<label>Клиент<input name="name" required maxlength="160"></label>
         <label>Телефон или VK<input name="contact" required maxlength="160"></label>{select(tid)}
         <label>Желаемая дата<input type="date" required name="wanted" min="{day}" max="{day+timedelta(days=60)}"></label>
@@ -161,6 +165,19 @@ def install(app,db,access,check,hidden,studio,page):
                 (tid,sid,name.strip(),contact.strip(),str(wanted),earliest.strftime("%H:%M"),latest.strftime("%H:%M")))
         return go(tid,"waiting")
 
+    @app.post("/studio/{tid}/day")
+    def set_day(tid:int,day:date=Form(),mode:str=Form(),csrf_token:str=Form(),_=Depends(access)):
+        check(csrf_token,_)
+        with db.tx(True) as c:
+            t=c.execute("SELECT * FROM tenants WHERE id=?",(tid,)).fetchone()
+            if not t or day<today(t) or day.year>2200 or mode not in ("open","close"):raise HTTPException(400)
+            if mode=="open":
+                c.execute("DELETE FROM blocks WHERE tenant_id=? AND closed_day=?",(tid,str(day)))
+            elif not c.execute("SELECT 1 FROM blocks WHERE tenant_id=? AND closed_day=?",(tid,str(day))).fetchone():
+                start=datetime.combine(day,time.min,ZoneInfo(t["timezone"]))
+                c.execute('INSERT INTO blocks(tenant_id,start,"end",closed_day) VALUES(?,?,?,?)',(tid,stamp(start),stamp(start+timedelta(days=1)),str(day)))
+        return go(tid,f"day?day={day}")
+
     @app.get("/studio/{tid}/day")
     def agenda(tid:int,day:date|None=None,_=Depends(access)):
         from datetime import datetime
@@ -181,6 +198,13 @@ def install(app,db,access,check,hidden,studio,page):
         <a class="btn secondary" href="/studio/{tid}/day">Сегодня</a>
         <a class="btn secondary" href="?day={day+timedelta(days=1)}">День →</a>
         <a class="btn" href="/studio/{tid}/booking/new">+ Запись</a><button class="quiet" onclick="window.print()">Печать / PDF</button></div>"""
+        if day>=today(t):
+            closed=any(r["closed_day"] for r in blocks)
+            label="Открыть день снова" if closed else "Закрыть для новых записей"
+            body+=f"""<form method="post" class="noprint">{hidden(_)}<input type="hidden" name="day" value="{day}">
+            <p>{"День закрыт. " if closed else ""}Сохранятся все записи ({len(appts)}) и отдельные перерывы. Клиенты не получат уведомлений.</p>
+            <button class="secondary" name="mode" value="{'open' if closed else 'close'}">{label}</button></form>"""
+        blocks=[r for r in blocks if not r["closed_day"]]
         next_found=False
         for a in sorted(appts+blocks,key=lambda r:r["start"]):
             label=f'{max(start,parse_dt(a["start"])):%H:%M}' if a["start"]<stamp(start) else parse_dt(a["start"]).astimezone(zone).strftime("%H:%M")
