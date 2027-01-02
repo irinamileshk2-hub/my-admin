@@ -24,39 +24,67 @@ main{max-width:1150px}#attach[hidden],#demo [hidden]{display:none!important}
 #demo textarea{min-height:98px}#demo small{display:block;margin:9px 0;color:#51695f}
 #request{max-width:680px;margin:22px auto}
 @media(max-width:760px){#demo .pair{grid-template-columns:1fr;gap:8px}#demo .svc{grid-template-columns:minmax(0,1fr) 66px 54px 28px}#demo .pair section{margin:5px 0}#demo .cover{padding:16px}#demo .phone{padding:12px}}
-#demo .cover{background:radial-gradient(ellipse at 94% 85%,#a5624b 0%,transparent 53%),linear-gradient(130deg,#391e2c,#612f41);color:#fff8f1;padding:clamp(22px,4vw,56px);gap:36px}
-#demo .cover>div:first-child .label,#demo .cover>div:first-child small{color:#f3c9ba}
-#demo h1{font-size:clamp(42px,5.4vw,73px);line-height:1.04;margin:24px 0}
-#demo h1 em{color:#ffceb7}#demo .cover p{max-width:425px;line-height:1.6;font-size:17px;margin-bottom:28px}
-#demo .cover .btn,#quick{padding:14px 18px;border-radius:14px;font-size:15px;white-space:normal}
-#quick{background:#ffdbbb;color:#371b29}#demo .cover .btn{border:1px solid #ffe6d78a;color:white;background:transparent}
-#demo .phone{color:#391e2c;background:#fffaf5;box-shadow:0 18px 60px #2d0a1e44}
-#demo .phone>.flex{justify-content:space-between}#demo .phone small{margin:0;color:#755e63}
-#examples{display:flex;gap:4px;padding:4px;background:#f2e7e4;border-radius:14px;margin-top:16px}
-#demo #examples button{flex:1;padding:10px 2px;font-size:13px;color:#624350;background:transparent}
-#demo #examples [aria-pressed=true]{background:white;color:#461729;box-shadow:0 2px 6px #65203814}
-#demo #story{background:transparent;padding:4px 0;min-height:200px;max-height:none}
-#story .bubble{background:#efe7e6}#story .mine{background:#653047}
-.slip{padding:14px;border-radius:16px;background:#e8f2e9}#notice{display:block;font-size:15px;margin:6px 0 10px;color:#184d39}
-#timeline .chip{font-size:12px;padding:6px 9px;background:white}#timeline .taken{background:#24644e;color:white}
+body{--green:#75283e;--bg:#faf7f3;--ink:#362429;--muted:#725b61;--line:#e9deda}
+header{background:var(--bg);border:0;padding-block:18px}main{max-width:1240px;padding-top:6px}
+#demo .cover{display:grid;grid-template-columns: .9fr 1.1fr;gap:clamp(22px,4vw,64px);align-items:center;background:none;padding:12px 0 18px}
+#demo .cover>*{min-width:0}
+#demo .label{color:#863549;letter-spacing:.12em}
+#demo h1{font:400 clamp(50px,6.3vw,88px)/.99 Georgia,serif;letter-spacing:-.059em;margin:20px 0}
+#demo h1 em{color:#862e49}
+#demo .cover p{max-width:425px;font-size:17px;line-height:1.5;margin:18px 0}
+#demo .cover .btn,#quick{border-radius:32px;font-size:15px;white-space:normal;padding:15px 19px;transition:transform .18s}
+#quick:hover{transform:translateY(-2px)}
+#demo .cover .btn{border-color:#dbcdc9;background:transparent;color:#73253e}
+#demo .cover small{color:#745e62}
+.editorial{width:100%;aspect-ratio:2/1;object-fit:cover;display:block;border-radius:22px 90px 22px 22px;margin-top:26px}
+.showcase{border-radius:30px;padding:clamp(13px,2vw,26px);background:linear-gradient(145deg,#efe0db,#f5eddf);color:#252831}
+#examples{display:flex;gap:5px;padding:4px;background:#e1d1ce;border-radius:28px;margin:11px 0 14px}
+#demo #examples button{flex:1;padding:11px 0;font-size:14px;color:#624350;background:transparent;border-radius:25px}
+#demo #examples [aria-pressed=true]{background:white;color:#641e38;box-shadow:0 2px 6px #65203814}
+.chatbox,.agenda,.masterbox{background:white;border-radius:19px;padding:15px;box-shadow:0 4px 14px #592e3210}
+.chathead,.msg{display:flex;align-items:center;gap:9px;font-size:14px}
+.chathead{padding-bottom:11px;border-bottom:1px solid #eee}
+.chathead .vk{margin-left:auto;color:#1975ce;font:bold 16px Arial}
+.avatar{border-radius:50%;width:31px;height:31px;background:#712841;color:#fff;display:grid;place-items:center;font:italic 20px Georgia;flex:none}
+.msg{margin:9px 0 0;align-items:end}
+.msg.out{flex-direction:row-reverse}
+.out .avatar{background:#eac1ad;color:#582330}
+.msg .text{background:#f1f3f6;line-height:1.4;padding:8px 11px;border-radius:13px 13px 13px 3px}
+.out .text{background:#e0edfe;border-radius:13px 13px 3px 13px}
+.msg time,#sent{font:11px system-ui;white-space:nowrap;color:#546276;margin-left:8px}
+.masterbox{margin:11px 0;font-size:14px;background:#fffaf8}
+#notice{display:block;margin-top:5px;color:#732540;font-weight:600}
+.agenda{font-size:14px}
+#timeline{margin-top:9px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+#timeline div{display:flex;align-items:center;gap:7px;border-radius:7px;padding:7px 9px;font-size:13px;background:#f4f2ef}
+#timeline .open{background:#e5f3ea;color:#225a3e}
+#timeline .anna{background:#772a40;color:white}
+#timeline time{font-size:12px;font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:no-preference){.msg,.anna,#notice span{animation:enter .28s ease-out both}}
+@media(max-width:960px){#demo .cover{grid-template-columns:1fr 1.23fr}#timeline div{flex-direction:column;align-items:start;gap:2px}}
+@media(max-width:760px){#demo .cover{grid-template-columns:1fr}#demo h1{font-size:clamp(45px,12vw,72px)}.editorial{aspect-ratio:2.65;margin-top:18px}.showcase{border-radius:20px}.chatbox,.masterbox,.agenda{padding:11px}.msg{font-size:13px;gap:6px}.msg .avatar{width:24px;height:24px;font-size:16px}#demo #examples button{font-size:13px}}
 .bridge{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:24px 3% 10px}
 .bridge a{font-weight:700}#demo #times{margin:12px 0}#demo #times button,#demo #ok11 button,#demo #ok22 button{min-height:44px}
 #demo #ok11 button,#demo #ok22 button{width:100%;background:#235d46;color:white;margin-bottom:10px}
 #flash{display:block;color:#184d39;overflow-wrap:anywhere}
-@media(max-width:760px){#demo .cover{gap:24px;padding:18px}#demo .cover p{font-size:16px;margin-bottom:18px}#demo h1{margin:16px 0}#demo .cover .btn,#quick{width:100%}#demo .cover small{text-align:center}#demo .phone{padding:12px}#demo #examples button{min-height:42px}#demo .svc button{min-height:40px}#demo .scroll{padding-right:2px}#demo #paint{touch-action:pan-y}#demo #paint button{height:34px}#demo #paint.drawing{touch-action:none}}
+@media(max-width:760px){#demo .cover{gap:20px;padding:5px 0}#demo .cover p{font-size:16px;margin-bottom:18px}#demo h1{margin:16px 0}#demo .cover .btn,#quick{width:100%}#demo .cover small{text-align:center}#demo .phone{padding:12px}#demo #examples button{min-height:42px}#demo .svc button{min-height:40px}#demo .scroll{padding-right:2px}#demo #paint{touch-action:pan-y}#demo #paint button{height:34px}#demo #paint.drawing{touch-action:none}}
 @media(prefers-reduced-motion:reduce){#demo .bubble{animation:none}}
 </style>
 <div id="demo">
 <div class="cover pair"><div><span class="label">Для мастеров красоты · ВКонтакте</span>
 <h1>Руки заняты.<br><em>Запись идёт.</em></h1>
-<p>Пока вы работаете, администратор в сообщениях группы уточнит услугу, предложит свободное время и сообщит вам о записи.</p>
+<p>Помощник отвечает клиентам в сообщениях группы ВКонтакте, сверяется с вашим расписанием и присылает вам подтверждённые записи.</p>
 <div class="flex"><button id="quick">Попробовать бесплатно</button><a class="btn secondary" href="#setup">Со своим прайсом</a></div>
-<small>Без регистрации и доступа к вашей группе</small></div>
-<div class="phone"><div class="flex"><b>Переписка в VK</b><small>Учебный пример</small></div>
+<small>Без регистрации и доступа к вашей группе</small>
+<img class="editorial" src="/demo/hands.webp" alt="Маникюр в оттенке спелой вишни" fetchpriority="high"></div>
+<div class="showcase"><b class="label">Примеры работы помощника</b>
 <div id="examples" aria-label="Примеры диалогов" role="group"></div>
-<div class="talk" id="story"></div>
-<div class="slip"><span class="label">Мастеру · завтра</span><strong id="notice"></strong><div class="flex" id="timeline"></div></div>
-</div></div>
+<div aria-live="polite" aria-atomic="true">
+<div class="chatbox"><div class="chathead"><span class="avatar" aria-hidden="true">Л</span><b>Линия · студия маникюра</b><span class="vk">VK</span></div>
+<div id="story"></div></div>
+<div class="masterbox"><b>Сообщение мастеру</b><time id="sent"></time><div id="notice"></div></div>
+<div class="agenda"><b>Ваше расписание · <span id="when"></span></b><div id="timeline"></div></div>
+</div></div></div>
 <div class="bridge"><div><b>Хотите попробовать на своей группе?</b><br>Поможем с подключением и проверим первую запись вместе.</div><a href="#request">Оставить заявку →</a></div>
 <section id="setup"><p class="label">01 / Настройте пример</p>
 <h2 id="heading">Как это будет у вас?</h2><p>Можно сразу начать с примера или заменить услуги и часы работы.</p>
@@ -91,22 +119,36 @@ main{max-width:1150px}#attach[hidden],#demo [hidden]{display:none!important}
 const $=id=>document.getElementById(id), el=(tag,text)=>{let x=document.createElement(tag);x.textContent=text;return x},
 btn=(label,fn)=>{let b=el('button',label);b.className='soft';b.onclick=fn;return b},
 bubble=(box,msg,mine=false)=>{let x=el('div',msg);x.className='bubble'+(mine?' mine':'');box.append(x);box.scrollTop=box.scrollHeight};
+const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);
+const dateLabel=tomorrow.toLocaleDateString('ru-RU',{day:'numeric',month:'long'});
+$('when').textContent=dateLabel;
 const stories=[
- {name:'Запись',lines:['Можно завтра на покрытие?','Да, 1 800 ₽. Есть 10:00 и 14:00.','На 14:00, пожалуйста. Подтверждаю.','Записала на 14:00. До завтра!'],time:'14:00',note:'Новая запись · 14:00–15:30'},
- {name:'Перенос',lines:['Можно перенести с двух на утро?','Есть 10:00. Переносим?','Да, спасибо!','Готово. Ждём вас в 10:00.'],time:'10:00',note:'Запись перенесена · 14:00 снова свободно'},
- {name:'Отмена',lines:['Завтра не смогу прийти.','Отменить запись на 10:00?','Да, отмените, пожалуйста.','Запись отменила. Будем рады видеть вас снова.'],time:null,note:'Отмена · 10:00 снова свободно'}
+ {name:'Запись',lines:['Завтра на маникюр с покрытием можно?','Есть 10:00 и 14:00. Стоимость 1 800 ₽, займёт 2 часа.','Подтверждаю на 10:00!','Анна, записала вас на 10:00.'],hour:10,note:'Анна записалась на '+dateLabel+' с 10:00 до 12:00.',times:['10:32','10:33']},
+ {name:'Перенос',lines:['Можно мою запись с 10:00 перенести на 14:00?','Да, с 14:00 до 16:00 свободно. Переносим?','Да, спасибо!','Анна, жду вас в 14:00.'],hour:14,note:'Анна перенесла запись на '+dateLabel+' с 10:00 на 14:00. Утро освободилось.',times:['11:08','11:09']},
+ {name:'Отмена',lines:['Завтра не смогу прийти.','Отменить маникюр на 14:00?','Да, отмените, пожалуйста.','Запись отменила. Буду рада видеть вас снова!'],hour:null,note:'Анна отменила запись на '+dateLabel+'. С 14:00 до 16:00 снова свободно.',times:['11:42','11:43']}
 ];
 function scene(index){
  const s=stories[index];
  $('story').replaceChildren();
- s.lines.forEach((line,i)=>bubble($('story'),line,i%2===0));
- $('timeline').replaceChildren(...['10:00','14:00'].map(time=>{
-   const x=el('span',time+(s.time===time?' · занято':' · свободно'));
-   x.className='chip'+(s.time===time?' taken':'');return x;
+ s.lines.forEach((line,i)=>{
+  const row=el('div',''),avatar=el('span',i%2?'Л':'А'),text=el('span',line);
+  avatar.className='avatar';avatar.setAttribute('aria-hidden','true');
+  row.className=i%2?'msg':'msg out';text.className='text';
+  row.setAttribute('aria-label',i%2?'Помощник':'Анна');
+  text.append(el('time',s.times[i>>1]));row.append(avatar,text);
+  row.style.animationDelay=(i*65)+'ms';$('story').append(row);
+ });
+ $('sent').textContent=s.times[1];$('notice').replaceChildren(el('span',s.note));
+ const plan=[[8,10,'Ирина'],[10,12],[12,13,'Обед'],[13,14,'Ольга'],[14,16],[16,17],[17,18,'Мария']];
+ $('timeline').replaceChildren(...plan.map(([a,b,name])=>{
+  const slot=el('div',''),picked=a===s.hour;
+  slot.className=name?'':picked?'anna':'open';
+  slot.append(el('time',clockLabel(a)+'–'+clockLabel(b)),el('span',name||(picked?'Анна':'Свободно')));
+  return slot;
  }));
- $('notice').textContent=s.note;
  Array.from($('examples').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(index===i)));
 }
+function clockLabel(hour){return String(hour).padStart(2,'0')+':00'}
 stories.forEach((s,i)=>$('examples').append(btn(s.name,()=>scene(i))));
 scene(0);
 const days=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'],clock=i=>String(Math.floor(i/2)).padStart(2,'0')+(i%2?':30':':00');
@@ -125,15 +167,15 @@ for(let i=0;i<48;i++){
 document.addEventListener('pointermove',e=>{if(drag===null)return;let b=document.elementFromPoint(e.clientX,e.clientY);if(b?.parentNode===$('paint')&&b.tagName==='BUTTON')set(b,drag)});
 for(let ev of ['pointerup','pointercancel','blur'])window.addEventListener(ev,()=>drag=null);
 $('week').onclick=()=>cells.forEach((b,i)=>set(b,i%7<5&&i>=140&&i<266));
-$('clear').onclick=()=>cells.forEach(b=>set(b,false));
-$('week').click();$('scroll').scrollTop=cells[126].offsetTop-cells[0].offsetTop;
+$('clear').onclick=()=>{if(confirm('Очистить все часы в примере?'))cells.forEach(b=>set(b,false))};
+cells.forEach((b,i)=>set(b,(i>=112&&i<168)||(i>=182&&i<252)));$('scroll').scrollTop=cells[126].offsetTop-cells[0].offsetTop;
 function row(name='',price=1500,minutes=60){
  if($('list').children.length>=10)return;
  let r=el('div','');r.className='svc';
  [name,price,minutes].forEach((v,i)=>{let x=el('input','');x.type=i?'number':'text';x.value=v;x.required=true;x.setAttribute('aria-label',['Услуга','Цена','Минуты'][i]);if(i){x.min=i===1?0:15;x.max=i===1?10000000:720}else x.maxLength=160;r.append(x)});
  let del=btn('×',()=>r.remove());del.setAttribute('aria-label','Удалить услугу');r.append(del);$('list').append(r);
 }
-row('Маникюр с покрытием',1800,90);row('Педикюр',2200,120);
+row('Маникюр с покрытием',1800,120);row('Педикюр',2200,120);
 $('add').onclick=()=>row();$('paste').onclick=()=>$('importer').hidden=!$('importer').hidden;
 $('upload').onchange=async e=>{let f=e.target.files[0];if(f&&f.size<=50000)$('raw').value=await f.text();else $('parsed').textContent='Выберите файл TXT до 50 КБ'};
 $('parse').onclick=()=>{

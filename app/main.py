@@ -5,7 +5,7 @@ import re
 import secrets
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Form, HTTPException, Depends, Request, File, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -215,7 +215,7 @@ def create_app(db=None, start_workers=True, public_only=False):
             <label class="checkline" style="white-space:normal"><input type="checkbox" name="reminders_enabled" value="1" {"checked" if t["reminders_enabled"] else ""}>Напоминать клиентам о предстоящей записи</label>
             <p class="muted">Напоминание за сутки или за два часа для поздней записи. Уведомления об изменении записи работают независимо.</p><button>Сохранить настройки</button></form></section>'''
         body=f"""<div class="topline"><div><h1>{e(t["name"])}</h1><small>VK {t["group_id"]} · {e(t["timezone"])}</small></div><div class="row"><span class="pill {'off' if status!='Подключён' else ''}">{e(status)}</span><a class="btn secondary" href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту ↗</a></div></div>
-        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="#knowledge">База знаний</a><a href="#notifications">Уведомления</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
+        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="/studio/{tid}/openings">Пост с окошками</a><a href="#knowledge">База знаний</a><a href="#notifications">Уведомления</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
         {calendar(db,t,week)}
         <div class="colflow">{services_panel(db,t,hidden(_))}{hours_panel(t,hidden(_))}</div>
         <div class="colflow"><section id="knowledge"><div class="sectionhead"><h2>База знаний</h2></div><p class="muted">Адрес, как добраться, условия записи и отмены, способы оплаты, частые вопросы. Бот использует этот текст в ответах клиентам.</p>
@@ -229,6 +229,48 @@ def create_app(db=None, start_workers=True, public_only=False):
         except ValueError:raise HTTPException(404)
     def calendar_page(t,title,body,owner=False):
         return page(title,f'<div class="site-home"><p><a href="/studio/{t["id"]}#calendar">← Календарь · {e(t["name"])}</a></p><section><h1>{e(title)}</h1>{body}</section></div>',master=owner)
+    @app.get("/studio/{tid}/openings")
+    def openings(tid:int,service_id:int=0,day:str="",_=Depends(studio_access)):
+        t=calendar_studio(tid)
+        services=db.services(tid)
+        title="Пост с окошками"
+        if not services:
+            return calendar_page(t,title,f'<a href="/studio/{tid}#services">Добавьте доступную услугу</a>',_.master)
+        service=next((x for x in services if x["id"]==service_id),None) if service_id else services[0]
+        if not service:raise HTTPException(404)
+        now=utcnow().astimezone(ZoneInfo(t["timezone"]))
+        today=now.date()
+        limit=today+timedelta(days=60)
+        try:
+            date=datetime.strptime(day,"%Y-%m-%d").date() if day else today+timedelta(days=1)
+            if not today<=date<=limit:raise ValueError
+        except ValueError:raise HTTPException(400,"Выберите дату в пределах ближайших 60 дней")
+        options="".join(f'<option value="{x["id"]}" {"selected" if x==service else ""}>{e(x["name"])} · {x["minutes"]} мин.</option>' for x in services)
+        body=f"""<form><label>Услуга<select name="service_id">{options}</select></label>
+        <label>Дата<input name="day" type="date" required min="{today}" max="{limit}" value="{date}"></label>
+        <button>Обновить окошки</button></form>"""
+        slots=db.available(tid,service["id"],date.isoformat(),now=now)
+        if slots:
+            times=" · ".join(datetime.fromisoformat(x).strftime("%H:%M") for x in slots)
+            draft=f"""Свободное время на {date:%d.%m}
+{service["name"]} · {service["price"]} ₽ · {service["minutes"]} мин.
+Начать можно в {times}
+
+Для записи напишите в сообщения сообщества https://vk.ru/im?sel=-{t["group_id"]}"""
+            body+=f"""<p>По состоянию на {now:%H:%M} · {e(t["timezone"])}. Перед публикацией обновите время. Пост не бронирует окна.</p>
+            <label>Черновик для VK<textarea id="draft">{e(draft)}</textarea></label>
+            <button type="button" id="copy">Скопировать текст</button> <span role="status" id="copied"></span>"""
+            body+="""
+            <script>
+            const draft=document.querySelector('#draft'),copy=document.querySelector('#copy'),statusLine=document.querySelector('#copied');
+            document.querySelector('form').onchange=()=>{draft.hidden=true;copy.hidden=true;statusLine.textContent='Обновите окошки для новых условий'};
+            copy.onclick=async()=>{
+              try{await navigator.clipboard.writeText(draft.value);statusLine.textContent='Скопировано'}
+              catch{draft.select();statusLine.textContent='Скопируйте выделенный текст'}
+            };
+            </script>"""
+        else:body+='<p class="notice">Нет свободного времени для этой услуги. Выберите другую дату.</p>'
+        return calendar_page(t,title,body,_.master)
     def calendar_error(t,exc,owner=False):
         response=calendar_page(t,"Не удалось изменить календарь",f'<p>{e(exc)}</p><p>Вернитесь назад и поправьте данные. Исходные записи сохранены.</p>',owner)
         response.status_code=400
@@ -322,6 +364,10 @@ def create_app(db=None, start_workers=True, public_only=False):
             validate_hours(h)
         except Exception:raise HTTPException(400,"Неправильный интервал")
         with db.tx(True) as c:
+            if "previous" in form and c.execute("SELECT hours FROM tenants WHERE id=?",(tid,)).fetchone()["hours"]!=form["previous"]:
+                response=page("График изменился",f'<section><h2>График уже изменён в другом окне</h2><a href="/studio/{tid}#hours">Открыть актуальный график</a></section>',master=bool(_.master))
+                response.status_code=409
+                return response
             if not c.execute("UPDATE tenants SET hours=? WHERE id=?",(json.dumps(h),tid)).rowcount:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#hours",303)
     @app.post("/studio/{tid}/faq")
@@ -404,6 +450,10 @@ def create_app(db=None, start_workers=True, public_only=False):
         from . import demo
         demo.install(app)
         from pathlib import Path
+        @app.get("/demo/hands.webp")
+        def cover_photo():
+            from fastapi.responses import FileResponse
+            return FileResponse(Path(__file__).with_name("hands.webp"),media_type="image/webp")
         preview=Path(__file__).with_name("primer.html").read_text(encoding="utf-8")
         def primer(request:Request):
             variant=previews[request.url.path]

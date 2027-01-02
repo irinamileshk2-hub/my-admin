@@ -123,7 +123,7 @@ class Core(unittest.TestCase):
         self.assertNotIn("Ключ VK",p.text)
         self.assertNotIn("Все студии",p.text)
         self.assertNotIn("Техническая диагностика",p.text)
-        for path in ("","/dialogs","/booking/new","/block/new","/booking/1","/block/1"):
+        for path in ("","/dialogs","/openings","/booking/new","/block/new","/booking/1","/block/1"):
             self.assertEqual(first.get(f"/studio/{tb}{path}").status_code,404,path)
         forms={"/faq":{"faq":" чужое"},"/hours":{"hours_json":"{}"},"/service":{"name":"Педикюр","price":1500,"minutes":60},
                "/service/1":{"name":"test","price":10,"minutes":60},"/booking/new":{"service_id":1,"start":self.start},
@@ -217,7 +217,7 @@ class Core(unittest.TestCase):
             root=public.get("/")
             self.assertEqual(root.status_code,200)
             self.assertIn("Попробовать бесплатно",root.text)
-            self.assertIn("Учебный пример",root.text)
+            self.assertIn("Примеры работы помощника",root.text)
             self.assertEqual(public.get("/health").json()["service"],"my-admin-public")
             self.assertEqual(operator.get("/health").json()["service"],"my-admin-operator")
             data={"name":"Анна <script>","specialty":pilot.SPECIALTIES[0],
@@ -722,6 +722,45 @@ class Core(unittest.TestCase):
         a.process(self.tid,1,"Давайте на 3","bad-time")
         self.assertFalse(self.db.rows("SELECT * FROM pending"))
         self.assertIn("Уточните",self.db.rows("SELECT body FROM outbox WHERE peer=1")[0]["body"])
+
+    def test_openings_take_duration_breaks_and_other_tenants_into_account(self):
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"secret"}):
+            client=TestClient(create_app(self.db,False))
+            auth=("admin","secret")
+            url=f"/studio/{self.tid}/openings?day={self.day}"
+            self.assertTrue(self.book()[1])
+            with self.db.tx(True) as c:
+                h={str(d):[["09:00","12:00"],["13:00","15:00"]] for d in range(7)}
+                c.execute("UPDATE tenants SET hours=? WHERE id=?",(json.dumps(h),self.tid))
+            r=client.get(url,auth=auth)
+            self.assertEqual(r.status_code,200)
+            draft=r.text.split('id="draft">')[1].split('</textarea>')[0]
+            self.assertIn('13:00 · 13:30',draft)
+            for t in ("09:00","10:00","11:30","12:00","14:00","Ресницы"):
+                self.assertNotIn(t,draft)
+            self.assertIn("sel=-111",draft)
+            self.assertEqual(client.get(url+f"&service_id={self.sid2}",auth=auth).status_code,404)
+            with self.db.tx(True) as c:c.execute("UPDATE tenants SET hours=? WHERE id=?",("{}",self.tid))
+            self.assertIn("Нет свободного времени",client.get(url,auth=auth).text)
+            self.assertEqual(len(self.active()),1)
+
+    def test_stale_hours_do_not_overwrite_or_cancel(self):
+        with patch.dict(os.environ,{"ADMIN_PASSWORD":"secret"}):
+            client=TestClient(create_app(self.db,False))
+            auth=("admin","secret")
+            self.assertTrue(self.book()[1])
+            url=f"/studio/{self.tid}"
+            view=client.get(url,auth=auth).text
+            csrf=re.search(r'name="csrf_token" value="([^"]+)"',view).group(1)
+            data=dict(csrf_token=csrf,previous=self.db.tenant(self.tid)["hours"],hours_json="{}")
+            self.assertEqual(client.post(url+"/hours",data=data,auth=auth,follow_redirects=False).status_code,303)
+            data["hours_json"]=json.dumps(self.hours)
+            self.assertEqual(client.post(url+"/hours",data=data,auth=auth).status_code,409)
+            self.assertEqual(self.db.tenant(self.tid)["hours"],"{}")
+            self.assertEqual(len(self.active()),1)
+            result=client.get(url+"?week="+self.day,auth=auth).text
+            for label in ("Вне рабочего графика","Вся неделя","Обед во все рабочие дни","Отменить правки"):
+                self.assertIn(label,result)
 
     def test_hours_intervals_and_web_editing(self):
         import re

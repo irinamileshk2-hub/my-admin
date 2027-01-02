@@ -28,6 +28,20 @@ details summary{cursor:pointer;font-weight:650;color:var(--ink)}details[open] su
 @media(max-width:1150px){.colflow{grid-template-columns:1fr}}
 @media(max-width:900px){main{padding:20px 12px}.colflow{grid-template-columns:1fr}.topline{flex-wrap:wrap}.service-row{grid-template-columns:minmax(120px,2fr) minmax(65px,1fr) minmax(65px,1fr) auto auto;gap:6px}.service-row input{padding:8px!important}.service-row button{padding:8px}.calendar .sectionhead{padding:15px 15px 0}.calendar-meta{padding:0 15px 10px}}
 @media(max-width:520px){section{padding:15px}.service-labels{display:none}.service-row{grid-template-columns:1fr 1fr}.service-row .service-name{grid-column:1/-1}.service-row .checkline{grid-column:1}.service-row .save{grid-column:2}.splitfields{grid-template-columns:1fr}.topline h1{letter-spacing:-.8px}.workspace-nav{margin-bottom:13px}}
+
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;padding:0 12px 12px}
+.days button{padding:7px 0;display:block;background:#f6f3ef;color:#583442;font-size:12px}
+.days button b{display:block;font-size:16px}
+.days [aria-pressed=true],#hours-clear.armed{background:#722940;color:white}
+#calendar [hidden],#hours [hidden]{display:none!important}
+.single .cal-grid{grid-template-columns:54px 1fr;min-width:0}
+.single .booking b{display:inline;margin:0 6px}
+#hours .hours-grid{min-width:0;grid-template-columns:44px repeat(7,1fr)}
+.hour-time{padding:4px 1px}.hour-cell{height:32px}
+.hour-cell[aria-pressed=mixed]{background:repeating-linear-gradient(45deg,#86ba9b 0 4px,white 4px 8px)}
+.hour-cell.gap{background:#ffe1c6}
+#hours .hours-controls button{white-space:normal}
+@media(pointer:coarse){.hour-cell{touch-action:pan-y;height:38px}}
 """
 
 def page(title,body,master=False):
@@ -42,6 +56,7 @@ def calendar(db,t,week):
     tid=t["id"];tz=ZoneInfo(t["timezone"]);today=utcnow().astimezone(tz).date()
     try:selected=datetime.fromisoformat(week).date() if week else today
     except ValueError:selected=today
+    if not 1900<=selected.year<=2200:selected=today
     monday=selected-timedelta(days=selected.weekday());sunday=monday+timedelta(days=6)
     begin=datetime.combine(monday,time.min,tz);end=begin+timedelta(days=7)
     bookings=db.rows('SELECT id,service_name,price,peer,client_name,start,"end" FROM appointments WHERE tenant_id=? AND active=1 AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
@@ -81,9 +96,43 @@ def calendar(db,t,week):
                 segments.append(f'<a class="booking" style="{g}" href="/studio/{tid}/booking/{r["id"]}" title="{e(title)}"><small>{label}</small><b>{e(r["service_name"])}</b><small>{e(r["client_name"] or str(r["price"])+" ₽")}</small></a>')
             else:segments.append(f'<a class="block" style="{g}" href="/studio/{tid}/block/{r["id"]}"><b>{label}</b>Закрыто</a>')
         cols.append(f'<div class="daycol" style="height:{height}px">{"".join(segments)}</div>')
-    prev=monday-timedelta(days=7);nxt=monday+timedelta(days=7)
+    prev=selected-timedelta(days=7);nxt=selected+timedelta(days=7)
     title=f'{monday.day} {MONTHS[monday.month-1]} — {sunday.day} {MONTHS[sunday.month-1]} {sunday.year}'
-    return f'''<section id="calendar" class="calendar"><div class="sectionhead"><div><h2>Календарь записей</h2><p class="muted">{e(title)} · {len(bookings)} записей</p></div><div class="row"><a class="btn" href="/studio/{tid}/booking/new">+ Запись</a><a class="btn secondary" href="/studio/{tid}/block/new">Закрыть время</a><a class="btn secondary" href="?week={prev}#calendar" aria-label="Предыдущая неделя">←</a><a class="btn secondary" href="?week={today}#calendar">Сегодня</a><a class="btn secondary" href="?week={nxt}#calendar" aria-label="Следующая неделя">→</a></div></div><div class="calendar-meta legend"><span><i class="dot"></i>Запись</span><span><i class="dot blocked"></i>Закрыто мастером</span><span><i class="dot closed"></i>Нерабочее время</span></div><div class="calendar-scroll"><div class="cal-grid">{heads}{axis}{"".join(cols)}</div></div></section>'''
+    tabs="".join(f'<button type="button" aria-label="{d.day} {MONTHS[d.month-1]}" aria-pressed="false">{DAYS[i]}<b>{d.day}</b></button>' for i,d in enumerate(days))
+    summary=f'За неделю по плану · {sum(r["price"] for r in bookings):,} ₽'.replace(","," ")
+    outside=sum(not any(a<=parse_dt(r["start"]) and parse_dt(r["end"])<=b for day in bands for a,b in day) for r in bookings)
+    warn=f'<p class="notice">Вне рабочего графика · {outside}. Записи сохранены, проверьте время с клиентами.</p>' if outside else ""
+    return f'''<section id="calendar" class="calendar"><div class="sectionhead"><div><h2>Календарь записей</h2><p class="muted">{e(title)} · Записей · {len(bookings)}<br>{summary}</p></div><div class="row"><a class="btn" href="/studio/{tid}/booking/new">+ Запись</a><a class="btn secondary" href="/studio/{tid}/openings">Пост с окошками</a><button id="all-days" type="button" class="secondary">Вся неделя</button><a class="btn secondary" href="/studio/{tid}/block/new">Закрыть время</a><a class="btn secondary" href="?view=week&week={prev}#calendar" aria-label="Предыдущая неделя">←</a><a class="btn secondary" href="?week={today}#calendar">Сегодня</a><a class="btn secondary" href="?view=week&week={nxt}#calendar" aria-label="Следующая неделя">→</a><form method="get" action="/studio/{tid}#calendar" class="row"><label>Перейти к дате<input type="date" required name="week" value="{selected}" min="1900-01-01" max="2200-12-31"></label><button class="quiet">Показать</button></form></div></div><div class="calendar-meta legend"><span><i class="dot"></i>Запись</span><span><i class="dot blocked"></i>Закрыто мастером</span><span><i class="dot closed"></i>Нерабочее время</span></div>{warn}<div class="days" data-selected="{selected.weekday()}">{tabs}</div><div class="calendar-scroll"><div class="cal-grid">{heads}{axis}{"".join(cols)}</div></div></section>'''+DAY_SCRIPT
+
+DAY_SCRIPT='''
+<script>
+(()=>{
+ const root=document.querySelector('#calendar'),days=root.querySelector('.days');
+ const week=root.querySelector('#all-days');
+ function show(n){
+   root.classList.toggle('single',n>=0);
+   const date=root.querySelector('input[name=week]');date.value=date.defaultValue;
+   if(n>=0){
+     const current=new Date(date.value+'T00:00:00Z');
+     current.setUTCDate(current.getUTCDate()+n-(current.getUTCDay()+6)%7);
+     date.value=current.toISOString().slice(0,10);
+   }
+   for(const [i,link] of [...root.querySelectorAll('a[href*="view="]')].entries()){
+     let target=new Date(date.value+'T00:00:00Z');
+     target.setUTCDate(target.getUTCDate()+(i===0?-7:7));
+     link.href='?view='+(n>=0?'day':'week')+'&week='+target.toISOString().slice(0,10)+'#calendar';
+   }
+   week.setAttribute('aria-pressed',String(n<0));
+   [...days.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(n===i)));
+   for(const sel of ['.cal-head:not(:first-child)','.daycol']){
+     root.querySelectorAll(sel).forEach((x,i)=>x.hidden=n>=0&&i!==n);
+   }
+ }
+ [...days.children].forEach((b,i)=>b.onclick=()=>show(i));
+ week.onclick=()=>show(-1);
+ show(matchMedia('(max-width: 860px)').matches || (new URLSearchParams(location.search).has('week')&&new URLSearchParams(location.search).get('view')!=='week') ? +days.dataset.selected : -1);
+})();
+</script>'''
 
 def services_panel(db,t,hidden):
     tid=t["id"]
@@ -95,18 +144,68 @@ def services_panel(db,t,hidden):
 HOURS_SCRIPT="""
 <script>
 (()=>{const grid=document.getElementById('hours-grid'),form=document.getElementById('hours-form'),field=document.getElementById('hours-json');if(!grid)return;
-const original=JSON.parse(field.value),dirty=new Set(),cells=[...grid.querySelectorAll('.hour-cell')],map=new Map(cells.map(c=>[c.dataset.day+':'+c.dataset.slot,c]));let paint=null,last=null;
-function set(c,v){if(!c)return;c.setAttribute('aria-pressed',String(v));dirty.add(c.dataset.day);}
-function stroke(c){if(!c||paint===null)return;const y=Number(c.dataset.slot),x=Number(c.dataset.day);if(last){let n=Math.max(Math.abs(y-last.y),Math.abs(x-last.x),1);for(let i=1;i<=n;i++){let yy=Math.round(last.y+(y-last.y)*i/n),xx=Math.round(last.x+(x-last.x)*i/n);set(map.get(xx+':'+yy),paint);}}else set(c,paint);last={x,y};}
-grid.addEventListener('pointerdown',ev=>{const c=ev.target.closest('.hour-cell');if(!c||ev.button!==0)return;ev.preventDefault();paint=c.getAttribute('aria-pressed')!=='true';last=null;stroke(c);});
+const get=id=>document.getElementById('hours-'+id);
+const original=JSON.parse(field.value),cells=[...grid.querySelectorAll('.hour-cell')],map=new Map(cells.map(c=>[c.dataset.day+':'+c.dataset.slot,c]));
+let paint=null,last=null,armed=false,touch=false;
+const minutes=t=>{let [h,m]=t.split(':');return +h*60+Number(m)};
+const fmt=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const week=Array.from({length:7},(_,i)=>{
+ const day=new Uint8Array(1440),raw=original[i]||[];
+ for(const [a,b] of (typeof raw[0]==='string'?[raw]:raw))day.fill(1,minutes(a),minutes(b));
+ return day;
+});
+const saved=week.map(d=>d.slice());
+function disarm(){
+ armed=false;get('clear').classList.remove('armed');get('clear').textContent='Очистить неделю';
+}
+function redraw(){
+ disarm();
+ week.forEach((day,d)=>{
+  const first=day.indexOf(1),end=day.lastIndexOf(1);
+  for(let s=0;s<48;s++){
+   const c=map.get(d+':'+s),part=day.subarray(s*30,s*30+30);
+   const state=!part.includes(1)?'false':part.includes(0)?'mixed':'true';
+   c.setAttribute('aria-pressed',state);
+   c.classList.toggle('gap',state==='false'&&first>=0&&s*30>first&&s*30<end);
+  }
+ });
+ get('status').textContent=week.some((d,i)=>d.some((v,j)=>v!==saved[i][j]))?'Есть несохранённые изменения':'';
+}
+function set(c,v){const start=+c.dataset.slot*30;week[c.dataset.day].fill(+v,start,start+30);}
+function stroke(c){if(!c||paint===null)return;const y=Number(c.dataset.slot),x=Number(c.dataset.day);if(last){let n=Math.max(Math.abs(y-last.y),Math.abs(x-last.x),1);for(let i=1;i<=n;i++){let yy=Math.round(last.y+(y-last.y)*i/n),xx=Math.round(last.x+(x-last.x)*i/n);set(map.get(xx+':'+yy),paint);}}else set(c,paint);last={x,y};redraw();}
+grid.addEventListener('pointerdown',ev=>{const c=ev.target.closest('.hour-cell');touch=ev.pointerType==="touch";if(touch||!c||ev.button!==0)return;ev.preventDefault();paint=c.getAttribute('aria-pressed')!=='true';last=null;stroke(c);});
 window.addEventListener('pointermove',ev=>{if(paint===null)return;const c=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.hour-cell');if(c&&grid.contains(c))stroke(c);});
 function stop(){paint=null;last=null;}window.addEventListener('pointerup',stop);window.addEventListener('pointercancel',stop);window.addEventListener('blur',stop);
-grid.addEventListener('click',ev=>{const c=ev.target.closest('.hour-cell');if(c&&ev.detail===0)set(c,c.getAttribute('aria-pressed')!=='true');});
-document.getElementById('hours-weekdays').addEventListener('click',()=>cells.forEach(c=>set(c,Number(c.dataset.day)<5&&Number(c.dataset.slot)>=18&&Number(c.dataset.slot)<38)));
-document.getElementById('hours-clear').addEventListener('click',()=>cells.forEach(c=>set(c,false)));
-const fmt=n=>String(Math.floor(n/2)).padStart(2,'0')+':'+(n%2?'30':'00');
-form.addEventListener('submit',()=>{const hours={...original};for(const d of dirty){const segments=[];let start=null;for(let s=0;s<=48;s++){let on=s<48&&map.get(d+':'+s).getAttribute('aria-pressed')==='true';if(on&&start===null)start=s;if(!on&&start!==null){segments.push([fmt(start),fmt(s)]);start=null;}}if(segments.length)hours[d]=segments;else delete hours[d];}field.value=JSON.stringify(hours);});
-const wrap=grid.parentElement;const first=grid.querySelector('[data-slot="14"]');if(first)wrap.scrollTop=Math.max(0,first.offsetTop-grid.offsetTop-40);
+grid.addEventListener('click',ev=>{const c=ev.target.closest('.hour-cell');if(c&&(ev.detail===0||touch)){set(c,c.getAttribute('aria-pressed')!=='true');redraw();}});
+function range(){
+ const a=+get('from').value,b=+get('to').value;
+ if(a>=b)get('to').value=a+1;
+ grid.querySelectorAll('[data-slot]').forEach(x=>x.hidden=+x.dataset.slot<a||+x.dataset.slot>=+get('to').value);
+}
+get('from').onchange=get('to').onchange=range;
+get('all').onclick=()=>{get('from').value=0;get('to').value=48;range()};
+get('reset').onclick=()=>{week.forEach((day,i)=>day.set(saved[i]));redraw()};
+get('lunch').onclick=()=>{
+ const a=+get('begin').value,b=+get('end').value;
+ if(a>=b){get('status').textContent='Конец обеда должен быть позже начала';return}
+ week.forEach(day=>day.fill(0,a*30,b*30));redraw();
+};
+get('clear').onclick=()=>{
+ if(!armed){armed=true;get('clear').classList.add('armed');get('clear').textContent='Нажмите ещё раз, чтобы очистить';get('status').textContent='Удалить все рабочие часы за неделю?';return}
+ week.forEach(day=>day.fill(0));redraw();
+};
+form.addEventListener('submit',()=>{
+ const hours={};
+ week.forEach((d,i)=>{
+   let start=null;
+   for(let m=0;m<=1440;m++){
+     if(d[m]&&start===null)start=m;
+     if(!d[m]&&start!==null){(hours[i]??=[]).push([fmt(start),fmt(m)]);start=null}
+   }
+ });
+ field.value=JSON.stringify(hours);
+});
+range();redraw();
 })();
 </script>
 """
@@ -115,8 +214,15 @@ def hours_panel(t,hidden):
     hours=json.loads(t["hours"]);cells=['<div class="hours-head">Время</div>']+[f'<div class="hours-head">{d}</div>' for d in DAYS]
     for slot in range(48):
         a=slot*30;b=a+30
-        cells.append(f'<div class="hour-time">{hour_label(a)}</div>')
+        cells.append(f'<div class="hour-time" data-slot="{slot}">{hour_label(a)}</div>')
         for day in range(7):
             on=any(minute_of_day(s)<b and minute_of_day(z)>a for s,z in intervals_for(hours,day))
             cells.append(f'<button type="button" class="hour-cell" aria-pressed="{str(on).lower()}" aria-label="{DAYS[day]} {hour_label(a)}–{hour_label(b)}" data-day="{day}" data-slot="{slot}"></button>')
-    return f'''<section id="hours"><div class="sectionhead"><h2>Рабочие часы</h2><span class="pill">30 мин.</span></div><p class="muted">Нажмите или проведите по ячейкам. Зелёное — время для записи, белое — выходной или перерыв.</p><form method="post" id="hours-form" action="/studio/{t["id"]}/hours">{hidden}<input type="hidden" id="hours-json" name="hours_json" value="{e(json.dumps(hours))}"><div class="hours-wrap"><div id="hours-grid" class="hours-grid">{"".join(cells)}</div></div><div class="row hours-controls"><button type="button" class="secondary" id="hours-weekdays">Будни 9–19</button><button type="button" class="secondary" id="hours-clear">Очистить</button></div><div class="formfoot"><small>Существующие записи не отменяются.</small><button>Сохранить часы</button></div></form>{HOURS_SCRIPT}</section>'''
+    def choice(key,label,selected,start):
+        opts="".join(f'<option value="{i}" {"selected" if i==selected else ""}>{hour_label(i*30)}</option>' for i in range(start,48+start))
+        return f'<label>{label}<select id="hours-{key}">{opts}</select></label>'
+    spans=[(minute_of_day(a),minute_of_day(b)) for i in range(7) for a,b in intervals_for(hours,i)]
+    lo=min([16]+[a//30 for a,b in spans])
+    hi=max([42]+[(b+29)//30 for a,b in spans])
+    return f'''<section id="hours"><div class="sectionhead"><h2>Рабочие часы</h2><span class="pill">30 мин.</span></div><p class="muted">Нажимайте на ячейки или ведите мышью. Зелёный — приём, персиковый — перерыв, полоски — неполные полчаса. Видимые часы не меняют график.</p><form method="post" id="hours-form" action="/studio/{t["id"]}/hours">{hidden}<input type="hidden" id="hours-json" name="hours_json" value="{e(json.dumps(hours))}"><input type="hidden" name="previous" value="{e(t['hours'])}"><div class="row">{choice("from","Показать с",lo,0)}{choice("to","До",hi,1)}<button id="hours-all" type="button" class="quiet">Все 24 часа</button></div><div class="hours-wrap"><div id="hours-grid" class="hours-grid">{"".join(cells)}</div></div><div class="row hours-controls"><details><summary>Обед во все рабочие дни</summary><div class="row">{choice("begin","С",24,0)}{choice("end","До",26,1)}<button type="button" class="quiet" id="hours-lunch">Закрыть время</button></div></details></div>
+<div class="row hours-controls"><button type="button" class="secondary" id="hours-clear">Очистить неделю</button><button type="button" class="quiet" id="hours-reset">Отменить правки</button></div><div role="status" id="hours-status"></div><div class="formfoot"><small>Существующие записи не отменяются.</small><button>Сохранить часы</button></div></form>{HOURS_SCRIPT}</section>'''

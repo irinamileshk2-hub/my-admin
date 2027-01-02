@@ -89,7 +89,12 @@ class Demo(unittest.TestCase):
         with TemporaryDirectory() as folder:
             db=Store(folder+"/primary.sqlite")
             site=TestClient(create_app(db,False,True))
-            self.assertIn('id="quick"',site.get("/").text)
+            home=site.get("/").text
+            for label in ('id="quick"','Примеры работы помощника','Ваше расписание','Сообщение мастеру','/demo/hands.webp'):
+                self.assertIn(label,home)
+            image=site.get("/demo/hands.webp")
+            self.assertEqual(image.headers["content-type"],"image/webp")
+            self.assertEqual(image.content[8:12],b"WEBP")
             r=site.post("/demo/start",json=self.profile)
             self.assertEqual(r.status_code,200)
             self.assertEqual(site.post("/demo/action",json=dict(key=r.json()["key"],kind="book")).status_code,200)

@@ -161,9 +161,18 @@ form.addEventListener('submit',event=>{
     if(!r.querySelector('input[type=checkbox]').checked)continue;
     const a=r.querySelector('.start').value,b=r.querySelector('.end').value;
     if(!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(a)||!(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(b)||b==="24:00")||a>=b){event.preventDefault();alert('Проверьте рабочие часы: время от 00:00 до 24:00, окончание позже начала.');return;}
-    // A previously saved multi-interval day is retained unless its envelope is changed.
+    // Preserve internal breaks even when changing the start or end of a shift.
     const saved=JSON.parse(r.dataset.intervals||'[]');
-    hours[r.dataset.day]=saved.length>1&&a===saved[0][0]&&b===saved[saved.length-1][1]?saved:[[a,b]];
+    let cursor=a,parts=[];
+    for(let i=1;i<saved.length;i++){
+      const left=saved[i-1][1],right=saved[i][0];
+      if(left>=b||right<=cursor)continue;
+      if(cursor<left)parts.push([cursor,left]);
+      cursor=right;
+    }
+    if(cursor<b)parts.push([cursor,b]);
+    if(!parts.length){event.preventDefault();alert('Этот период целиком попадает в перерыв. Измените часы или снимите галочку дня.');return}
+    hours[r.dataset.day]=parts;
   }
   if(!services.length||!Object.keys(hours).length){event.preventDefault();alert('Отметьте услуги и рабочие дни.');return;}
   if(services.some(s=>!s.name)||new Set(services.map(s=>s.name.toLocaleLowerCase('ru'))).size!==services.length){event.preventDefault();alert('Укажите разные непустые названия услуг.');return;}
@@ -198,6 +207,9 @@ def questionnaire(profile=None,kind="pilot",hidden="",draft_id=None,offline=Fals
         a,b=(intervals[0][0],intervals[-1][1]) if intervals else ("10:00","19:00")
         # HTML time input cannot represent 24:00; keep that endpoint via a text input.
         days+=f'<div class="daypick" data-day="{i}" data-intervals="{e(json.dumps(intervals))}"><label class="checkline"><input type="checkbox" {"checked" if intervals else ""}>{e(day)}</label><input class="start" aria-label="{day}: начало" type="text" pattern="[0-2][0-9]:[0-5][0-9]" value="{e(a)}"><input class="end" aria-label="{day}: конец" type="text" pattern="[0-2][0-9]:[0-5][0-9]" value="{e(b)}"></div>'
+        if len(intervals)>1:
+            pauses=", ".join(left[1]+"–"+right[0] for left,right in zip(intervals,intervals[1:]) if left[1]!=right[0])
+            if pauses:days+=f'<small>{e(day)} · перерывы {e(pauses)}. Они сохранятся в пределах смены.</small>'
     action="/onboarding" if draft_id is None else f"/onboarding/{draft_id}/edit"
     if public_action:action=public_action
     button="Скачать заполненную анкету" if offline else "Сохранить изменения" if public_action=="/master/profile" else "Создать мой кабинет" if public_action else "Сохранить анкету"
