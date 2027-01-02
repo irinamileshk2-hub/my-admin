@@ -5,3 +5,4 @@ python-multipart>=0.0.18,<1
 pydantic>=2.8,<3
 tzdata
 psycopg[binary]>=3.2,<4
+openpyxl==3.1.5

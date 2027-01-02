@@ -62,6 +62,26 @@ CREATE TABLE IF NOT EXISTS appointments (
  CHECK(start<"end")
 );
 CREATE INDEX IF NOT EXISTS appt_window ON appointments(tenant_id,start,"end",active);
+CREATE TABLE IF NOT EXISTS contacts (
+ tenant_id INTEGER NOT NULL REFERENCES tenants(id), ref TEXT NOT NULL,
+ name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(tenant_id,ref)
+);
+CREATE TABLE IF NOT EXISTS schedule_history (
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+ saved TEXT NOT NULL, hours TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS offers (
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+ service_id INTEGER NOT NULL REFERENCES services(id), amount INTEGER NOT NULL,
+ first_day TEXT NOT NULL, last_day TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS waiting (
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+ service_id INTEGER NOT NULL REFERENCES services(id), name TEXT NOT NULL,
+ contact TEXT NOT NULL, wanted TEXT NOT NULL, earliest TEXT NOT NULL, latest TEXT NOT NULL,
+ closed INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS blocks (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
  start TEXT NOT NULL, "end" TEXT NOT NULL, CHECK(start<"end")
@@ -113,7 +133,7 @@ ADDITIONS={
     "pilot_leads":{"draft_id":"BIGINT REFERENCES onboarding(id)"},
     "master_accounts":{"trial_started":"TEXT"},
     "history":{"created":"TEXT"},
-    "appointments":{"created":"TEXT","client_name":"TEXT NOT NULL DEFAULT ''"},
+    "appointments":{"created":"TEXT","outcome":"TEXT NOT NULL DEFAULT ''","origin":"INTEGER","client_name":"TEXT NOT NULL DEFAULT ''"},
     "tenants":{"poll_gap_at":"TEXT","last_poll_at":"TEXT","morning_enabled":"INTEGER NOT NULL DEFAULT 1","morning_hour":"INTEGER NOT NULL DEFAULT 8","reminders_enabled":"INTEGER NOT NULL DEFAULT 1"},
     "inbox":{"attempts":"INTEGER NOT NULL DEFAULT 0","retry_at":"TEXT NOT NULL DEFAULT ''","last_error":"TEXT","received":"TEXT"},
     "outbox":{"last_error":"TEXT","queued":"TEXT"},
@@ -158,6 +178,16 @@ class PGConnection:
     def commit(self): self.conn.execute("COMMIT")
     def rollback(self): self.conn.execute("ROLLBACK")
     def close(self): self.conn.close()
+
+def visit_price(c,tid,service,day):
+    offer=c.execute("""SELECT amount FROM offers WHERE tenant_id=? AND service_id=?
+        AND active=1 AND first_day<=? AND last_day>=? ORDER BY id DESC LIMIT 1""",
+        (tid,service["id"],day,day)).fetchone()
+    return min(offer["amount"],service["price"]) if offer else service["price"]
+
+def quoted(c,t,s,start):
+    day=parse_dt(start).astimezone(ZoneInfo(t["timezone"])).date().isoformat()
+    return dict(s,price=visit_price(c,t["id"],s,day))
 
 class Store:
     def __init__(self, path, schema="public"):
@@ -299,6 +329,7 @@ class Store:
             checked=[]
             for item in items:
                 s=c.execute("SELECT * FROM services WHERE tenant_id=? AND id=? AND active=1",(tid,item["service_id"])).fetchone()
+                if s:s=quoted(c,t,s,item["start"])
                 if not s or s["price"]!=item["price"] or s["minutes"]!=item["minutes"]:
                     return "Условия услуги изменились. Ни одна запись не создана.",False
                 start=parse_dt(item["start"]);end=start+timedelta(minutes=s["minutes"])
@@ -312,6 +343,7 @@ class Store:
             return "Вы записаны:\n"+"\n".join(f'{s["name"]}, {local_label(t,start)}, {s["price"]} ₽' for s,start,end in checked),True
         if kind in ("book","move"):
             s=c.execute("SELECT * FROM services WHERE tenant_id=? AND id=? AND active=1",(tid,a["service_id"])).fetchone()
+            if s and kind=="book":s=quoted(c,t,s,a["start"])
             if not s or s["price"]!=a["price"] or s["minutes"]!=a["minutes"]:
                 return "Условия услуги изменились. Пожалуйста, выберите время заново.",False
             start=parse_dt(a["start"]); end=start+timedelta(minutes=s["minutes"])
@@ -323,7 +355,7 @@ class Store:
             if not valid_window(t,start,end) or collision(c,tid,start,end,old["id"] if old else -1):
                 return "Это время уже недоступно. Давайте выберем другое.",False
             if old:
-                c.execute("UPDATE appointments SET active=0 WHERE id=?",(old["id"],))
+                c.execute("UPDATE appointments SET active=0,outcome='moved' WHERE id=?",(old["id"],))
             price=old["price"] if old else s["price"]
             c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created,client_name)
                 VALUES(?,?,?,?,?,?,?,?,?)""",(tid,peer,s["id"],old["service_name"] if old else s["name"],price,stamp(start),stamp(end),stamp(utcnow()),old["client_name"] if old else ""))
@@ -333,7 +365,7 @@ class Store:
             row=c.execute("SELECT * FROM appointments WHERE tenant_id=? AND peer=? AND id=? AND active=1 AND start>?",
                           (tid,peer,a["booking_id"],stamp(utcnow()))).fetchone()
             if not row: return "Запись не найдена или уже прошла.",False
-            c.execute("UPDATE appointments SET active=0 WHERE id=?",(row["id"],))
+            c.execute("UPDATE appointments SET active=0,outcome='cancelled' WHERE id=?",(row["id"],))
             return f'Запись отменена: {row["service_name"]}, {local_label(t,parse_dt(row["start"]))}.',True
         if kind=="block" and owner:
             start,end=parse_dt(a["start"]),parse_dt(a["end"])

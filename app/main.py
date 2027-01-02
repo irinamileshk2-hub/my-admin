@@ -11,14 +11,14 @@ from fastapi import FastAPI, Form, HTTPException, Depends, Request, File, Upload
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from .store import Store, validate_hours, utcnow, stamp, parse_dt, local_label
+from .store import Store, visit_price, validate_hours, utcnow, stamp, parse_dt, local_label
 from .agent import Agent, dialog_link
 from .vk import Workers, diagnose
 from .reporter import run as run_reporter
 
 from .ui import e, page, calendar, services_panel, hours_panel
 from . import onboarding as ob
-from . import manual, access, master, pilot
+from . import desk, portable, manual, access, master, pilot
 
 def create_app(db=None, start_workers=True, public_only=False):
     db=db or Store.runtime()
@@ -215,7 +215,7 @@ def create_app(db=None, start_workers=True, public_only=False):
             <label class="checkline" style="white-space:normal"><input type="checkbox" name="reminders_enabled" value="1" {"checked" if t["reminders_enabled"] else ""}>Напоминать клиентам о предстоящей записи</label>
             <p class="muted">Напоминание за сутки или за два часа для поздней записи. Уведомления об изменении записи работают независимо.</p><button>Сохранить настройки</button></form></section>'''
         body=f"""<div class="topline"><div><h1>{e(t["name"])}</h1><small>VK {t["group_id"]} · {e(t["timezone"])}</small></div><div class="row"><span class="pill {'off' if status!='Подключён' else ''}">{e(status)}</span><a class="btn secondary" href="https://vk.ru/im?sel=-{t["group_id"]}">Написать боту ↗</a></div></div>
-        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="#calendar">Календарь</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="/studio/{tid}/openings">Пост с окошками</a><a href="#knowledge">База знаний</a><a href="#notifications">Уведомления</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
+        <nav class="workspace-nav" aria-label="Разделы кабинета"><a href="/studio/{tid}/day">Сегодня</a><a href="#calendar">Календарь</a><a href="/studio/{tid}/clients">Клиенты</a><a href="/studio/{tid}/waiting">Лист ожидания</a><a href="/studio/{tid}/offers">Акции</a><a href="/studio/{tid}/data.xlsx">Скачать Excel</a><a href="#services">Услуги и цены</a><a href="#hours">Рабочие часы</a><a href="/studio/{tid}/openings">Пост с окошками</a><a href="#knowledge">База знаний</a><a href="#notifications">Уведомления</a>{"" if _.master else '<a href="#vk">Подключение VK</a>'}<a href="#inbox">Диалоги{f' ({len(hand)})' if hand else ''}</a></nav>
         {calendar(db,t,week)}
         <div class="colflow">{services_panel(db,t,hidden(_))}{hours_panel(t,hidden(_))}</div>
         <div class="colflow"><section id="knowledge"><div class="sectionhead"><h2>База знаний</h2></div><p class="muted">Адрес, как добраться, условия записи и отмены, способы оплаты, частые вопросы. Бот использует этот текст в ответах клиентам.</p>
@@ -249,6 +249,7 @@ def create_app(db=None, start_workers=True, public_only=False):
         body=f"""<form><label>Услуга<select name="service_id">{options}</select></label>
         <label>Дата<input name="day" type="date" required min="{today}" max="{limit}" value="{date}"></label>
         <button>Обновить окошки</button></form>"""
+        with db.tx() as c:service["price"]=visit_price(c,tid,service,date.isoformat())
         slots=db.available(tid,service["id"],date.isoformat(),now=now)
         if slots:
             times=" · ".join(datetime.fromisoformat(x).strftime("%H:%M") for x in slots)
@@ -276,14 +277,34 @@ def create_app(db=None, start_workers=True, public_only=False):
         response.status_code=400
         return response
     @app.get("/studio/{tid}/booking/new")
-    def booking_new(tid:int,_=Depends(studio_access)):
+    def booking_new(tid:int,ref:str="",wid:int=0,clock:str="",_=Depends(studio_access)):
         t=calendar_studio(tid)
-        choices="".join(f'<option value="{s["id"]}">{e(s["name"])} · {s["price"]} ₽ · {s["minutes"]} мин</option>' for s in db.services(tid))
-        return calendar_page(t,"Новая запись",f'<p class="muted">Запись с телефона или личной встречи занимает общий календарь, даже если бот выключен.</p><form method="post" action="/studio/{tid}/booking/new">{hidden(_)}<label>Имя клиента<input name="client_name" maxlength="160"></label><label>VK ID клиента (если известен)<input type="number" min="0" name="peer" value="0"></label><label>Услуга<select name="service_id" required>{choices}</select></label><label>Дата и время ({e(t["timezone"])})<input required type="datetime-local" name="start"></label><label class="checkline"><input type="checkbox" name="notify" value="1">Отправить подтверждение в VK (если указан ID)</label><p class="muted">Если указан VK ID, бот также поставит напоминание о записи; без ID запись только в календаре.</p><button>Создать запись</button></form>',_.master)
+        person=None
+        if ref:
+            with db.tx() as c:person=portable.customers(c,tid).get(ref)
+        if ref and not person:raise HTTPException(404)
+        name=person["name"] if person else ""
+        peer=person["peer"] if person else 0
+        prior=person["visits"][0] if person and person["visits"] else None
+        repeat=prior["id"] if prior and not peer else 0
+        preferred=prior["service_id"] if prior else 0
+        start_value=phone_value=""
+        hint=""
+        if wid:
+            waiting=db.rows("SELECT * FROM waiting WHERE tenant_id=? AND id=? AND closed=0",(tid,wid))
+            if not waiting or ref:raise HTTPException(404)
+            item=waiting[0]
+            preferred=item["service_id"]
+            name=item["name"]
+            start_value=item["wanted"]+"T"+(clock or item["earliest"])
+            if re.fullmatch(r"[+0-9() -]{7,48}",item["contact"]):phone_value=item["contact"]
+            hint=f'<p>Из листа ожидания · {e(item["contact"])}. Уточните контакт и время. Ожидание закроется после успешной записи.</p>'
+        choices="".join(f'<option value="{s["id"]}" {"selected" if s["id"]==preferred else ""}>{e(s["name"])} · {s["price"]} ₽ · {s["minutes"]} мин</option>' for s in db.services(tid))
+        return calendar_page(t,"Новая запись",f'<p class="muted">Запись с телефона или личной встречи занимает общий календарь, даже если помощник выключен. Акционная цена применяется по дате визита.</p>{hint}<form method="post" action="/studio/{tid}/booking/new">{hidden(_)}<input type="hidden" name="wid" value="{wid}"><input type="hidden" name="repeat" value="{repeat}"><label>Имя клиента<input name="client_name" value="{e(name)}" maxlength="160"></label><label>Телефон (необязательно)<input name="phone" type="tel" value="{e(phone_value)}" maxlength="48" placeholder="Пусто — оставить прежний"></label><label>VK ID клиента (если известен)<input type="number" min="0" name="peer" value="{peer}"></label><label>Услуга<select name="service_id" required>{choices}</select></label><label>Дата и время ({e(t["timezone"])})<input required type="datetime-local" name="start" value="{e(start_value)}"></label><label class="checkline"><input type="checkbox" name="notify" value="1">Отправить подтверждение в VK (если указан ID)</label><p class="muted">Если указан VK ID, бот также поставит напоминание о записи; без ID запись только в календаре.</p><button>Создать запись</button></form>',_.master)
     @app.post("/studio/{tid}/booking/new")
-    def booking_add(tid:int,service_id:int=Form(),start:str=Form(),client_name:str=Form(""),peer:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
+    def booking_add(tid:int,service_id:int=Form(),start:str=Form(),client_name:str=Form(""),phone:str=Form("",max_length=48),repeat:int=Form(0),wid:int=Form(0),peer:int=Form(0),notify:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
         check(csrf_token,_);t=calendar_studio(tid)
-        try:aid=manual.add(db,tid,service_id,start,client_name,peer,notify==1)
+        try:aid=manual.add(db,tid,service_id,start,client_name,peer,notify==1,phone,repeat,wid)
         except (ValueError,OverflowError) as exc:return calendar_error(t,exc,_.master)
         return RedirectResponse(f"/studio/{tid}/booking/{aid}",303)
     @app.get("/studio/{tid}/booking/{aid}")
@@ -297,6 +318,14 @@ def create_app(db=None, start_workers=True, public_only=False):
         link=f'<p><a href="{e(dialog_link(t["group_id"],r["peer"]))}">Открыть диалог VK ↗</a></p>' if r["peer"] else ""
         notify='<label class="checkline"><input name="notify" value="1" type="checkbox">Уведомить клиента в VK</label>' if r["peer"] else ""
         actions=f'<form method="post" action="/studio/{tid}/booking/{aid}/move">{hidden(_)}<label>Новое время<input type="datetime-local" name="start" value="{start:%Y-%m-%dT%H:%M}" required></label>{notify}<button>Перенести запись</button></form><hr><form method="post" action="/studio/{tid}/booking/{aid}/cancel">{hidden(_)}{notify}<label class="checkline"><input type="checkbox" name="confirmed" value="1" required>Подтверждаю отмену</label><button class="secondary">Отменить запись</button></form>' if active else '<p class="muted">Запись завершена или отменена.</p>'
+        ref=portable.client_ref(r)
+        link+=f'<p><a href="/studio/{tid}/clients/{ref}">Карточка клиента</a> · <a href="/studio/{tid}/booking/new?ref={ref}">Записать снова</a></p>'
+        if not active:
+            actions=f'<p>{portable.status(r,stamp(utcnow()))}</p>'
+            if r["active"] and parse_dt(r["end"])<=utcnow():
+                actions+=f"""<form method="post" class="row" action="/studio/{tid}/booking/{aid}/attendance">{hidden(_)}
+                <button name="outcome" value="attended">Пришёл</button><button class="secondary" name="outcome" value="missed">Не пришёл</button>
+                <button class="quiet" name="outcome" value="">Снять отметку</button></form>"""
         return calendar_page(t,r["service_name"],f'<p><b>{customer}</b> · {r["price"]} ₽</p><p>{e(local_label(t,parse_dt(r["start"])))}</p>{link}{actions}',_.master)
     @app.post("/studio/{tid}/booking/{aid}/move")
     def booking_move(tid:int,aid:int,start:str=Form(),notify:int=Form(0),csrf_token:str=Form(),_=Depends(studio_access)):
@@ -368,6 +397,7 @@ def create_app(db=None, start_workers=True, public_only=False):
                 response=page("График изменился",f'<section><h2>График уже изменён в другом окне</h2><a href="/studio/{tid}#hours">Открыть актуальный график</a></section>',master=bool(_.master))
                 response.status_code=409
                 return response
+            c.execute("INSERT INTO schedule_history(tenant_id,saved,hours) SELECT id,?,hours FROM tenants WHERE id=? AND hours<>?",(stamp(utcnow()),tid,json.dumps(h)))
             if not c.execute("UPDATE tenants SET hours=? WHERE id=?",(json.dumps(h),tid)).rowcount:raise HTTPException(404)
         return RedirectResponse(f"/studio/{tid}#hours",303)
     @app.post("/studio/{tid}/faq")
@@ -461,6 +491,7 @@ def create_app(db=None, start_workers=True, public_only=False):
                                 headers={"X-Robots-Tag":"noindex, nofollow"})
         for path in previews:
             app.add_api_route(path,primer,methods=["GET"],include_in_schema=False)
+    desk.install(app,db,studio_access,check,hidden,calendar_studio,calendar_page)
     master.install_routes(app,db,admin,check,hidden,public_only)
     return app
 

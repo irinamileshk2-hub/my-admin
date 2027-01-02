@@ -1,7 +1,7 @@
 """Operator calendar actions, independent of VK and LLM. Same transactional calendar."""
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from .store import utcnow, stamp, parse_dt, work_windows, collision, local_label
+from .store import visit_price, utcnow, stamp, parse_dt, work_windows, collision, local_label
 
 def local_time(value,t):
     dt=datetime.fromisoformat(value)
@@ -18,19 +18,35 @@ def studio(c,tid):
     if not t:raise ValueError("Студия не найдена")
     return t
 
-def add(db,tid,service_id,start,client_name,peer=0,notify=False):
+def add(db,tid,service_id,start,client_name,peer=0,notify=False,phone="",repeat=0,wid=0):
     name=client_name.strip()
     if not name and not peer:raise ValueError("Укажите имя клиента или его VK ID")
     if len(name)>160 or not 0<=peer<2000000000:raise ValueError("Проверьте данные клиента")
     with db.tx(True) as c:
         t=studio(c,tid)
+        origin=None
+        if repeat:
+            prior=c.execute("SELECT * FROM appointments WHERE tenant_id=? AND id=?",(tid,repeat)).fetchone()
+            if not prior or prior["peer"]!=peer:raise ValueError("Проверьте выбранного клиента")
+            origin=prior["origin"] or prior["id"]
         s=c.execute("SELECT * FROM services WHERE tenant_id=? AND id=? AND active=1",(tid,service_id)).fetchone()
         if not s:raise ValueError("Услуга не найдена")
         begin=local_time(start,t);end=begin+timedelta(minutes=s["minutes"])
+        if wid:
+            closed=c.execute("""UPDATE waiting SET closed=1 WHERE tenant_id=? AND id=? AND closed=0
+                     AND service_id=? AND wanted=? AND earliest<=? AND latest>=?""",
+                     (tid,wid,service_id,str(begin.date()),begin.strftime("%H:%M"),begin.strftime("%H:%M")))
+            if not closed.rowcount:raise ValueError("Ожидание закрыто или время и услуга не совпадают с запросом")
         if not manual_window(t,begin,end) or collision(c,tid,begin,end):
             raise ValueError("Время занято, вне расписания или в прошлом")
+        s=dict(s,price=visit_price(c,tid,s,begin.date().isoformat()))
         aid=c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created,client_name)
             VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",(tid,peer,s["id"],s["name"],s["price"],stamp(begin),stamp(end),stamp(utcnow()),name)).fetchone()["id"]
+        if origin:c.execute("UPDATE appointments SET origin=? WHERE id=?",(origin,aid))
+        if phone.strip():
+            ref=f"vk{peer}" if peer else f"m{origin or aid}"
+            c.execute("""INSERT INTO contacts(tenant_id,ref,phone) VALUES(?,?,?)
+                         ON CONFLICT(tenant_id,ref) DO UPDATE SET phone=excluded.phone""",(tid,ref,phone.strip()))
         if peer:c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(tid,peer))
         if notify and peer:
             db.enqueue(c,tid,peer,f'Мастер записал вас: {s["name"]}, {local_label(t,begin)}, {s["price"]} ₽.',dedup=f'manual-book:{tid}:{aid}')
@@ -49,11 +65,12 @@ def change(db,tid,aid,start=None,notify=False):
             new_id=c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created,client_name)
                 VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",(tid,old["peer"],old["service_id"],old["service_name"],old["price"],
                     stamp(begin),stamp(end),stamp(utcnow()),old["client_name"])).fetchone()["id"]
+            c.execute("UPDATE appointments SET origin=? WHERE id=?",(old["origin"] or aid,new_id))
             body=f'Мастер перенёс вашу запись: {old["service_name"]}, {local_label(t,begin)}, {old["price"]} ₽.'
         else:
             new_id=None
             body=f'Мастер отменил запись: {old["service_name"]}, {local_label(t,parse_dt(old["start"]))}.'
-        c.execute("UPDATE appointments SET active=0 WHERE tenant_id=? AND id=?",(tid,aid))
+        c.execute("UPDATE appointments SET active=0,outcome=? WHERE tenant_id=? AND id=?",("moved" if new_id else "cancelled",tid,aid))
         # An old confirmation must not resurrect a previous plan after a manual change.
         if old["peer"]:c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(tid,old["peer"]))
         if notify and old["peer"]:db.enqueue(c,tid,old["peer"],body,dedup=f'manual-change:{tid}:{aid}')

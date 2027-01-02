@@ -74,6 +74,116 @@ class Core(unittest.TestCase):
         account=access.session(self.db,client.cookies[access.COOKIE])
         return client,account,raw
 
+    def desk(self):
+        env=patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass"})
+        env.start()
+        self.addCleanup(env.stop)
+        client=TestClient(create_app(self.db,False))
+        client.auth=("admin","operator-pass")
+        self.path=f"/studio/{self.tid}"
+        self.csrf=re.search(r'name="csrf_token" value="([^"]+)"',client.get(self.path).text).group(1)
+        return client
+
+    def test_export_reopen_tenant_scope_and_safe_text(self):
+        from app import onboarding,manual
+        from openpyxl import load_workbook
+        from io import BytesIO
+        client,a,_=self.master_client()
+        tid=onboarding.connect(self.db,a["draft_id"],"333",999,"SECRET-KEY")
+        sid=self.db.services(tid)[0]["id"]
+        manual.add(self.db,tid,sid,self.day+"T10:00","=2+3",phone="+79001234567")
+        manual.add(self.db,self.second,self.sid2,self.day+"T10:00","Чужая")
+        url=f"/studio/{tid}"
+        response=client.get(url+"/data.xlsx")
+        self.assertEqual(response.status_code,200)
+        wb=load_workbook(BytesIO(response.content))
+        self.assertEqual(len(wb.sheetnames),9)
+        self.assertEqual(wb["Клиенты"]["B2"].data_type,"s")
+        self.assertEqual(wb["Клиенты"]["C2"].value,"+79001234567")
+        self.assertEqual(wb["Записи"]["E2"].value.hour,10)
+        self.assertEqual(wb["Записи"].max_row,2)
+        self.assertEqual(wb["Графики"].max_row,15)
+        data=str([list(w.values) for w in wb])
+        for secret in ("SECRET-KEY","Чужая",a["csrf"]):self.assertNotIn(secret,data)
+        for path in ("data.xlsx","offers","clients","day","waiting"):
+            self.assertEqual(client.get(f"/studio/{self.second}/"+path).status_code,404)
+            self.assertEqual(client.get(url+"/"+path).status_code,200)
+
+    def test_promotion_quote_price_lock_and_expiry(self):
+        from app import manual
+        client=self.desk()
+        url=self.path+"/offers"
+        data=dict(sid=self.sid,amount=900,first=self.day,last=self.day,csrf_token=self.csrf)
+        self.assertEqual(client.post(url,data=data).status_code,200)
+        self.assertEqual(client.post(url,data=data).status_code,409)
+        self.assertEqual(client.post(url,data=dict(data,csrf_token="x")).status_code,403)
+        self.assertEqual(client.post(url,data=dict(data,sid=self.sid2)).status_code,400)
+        a=Agent(self.db,Mock(return_value=Decision(kind="book",service_id=self.sid,start=self.start)))
+        a.process(self.tid,4,"В 10","discount")
+        pending=self.db.rows("SELECT * FROM pending")[0]
+        self.assertEqual(json.loads(pending["action"])["price"],900)
+        self.assertIn("900 ₽",client.get(self.path+"/openings?day="+self.day).text)
+        aid=manual.add(self.db,self.tid,self.sid,self.day+"T13:00","Анна")
+        self.assertEqual(self.active()[0]["price"],900)
+        oid=self.db.rows("SELECT id FROM offers")[0]["id"]
+        client.post(url+f"/{oid}/off",data={"csrf_token":self.csrf})
+        self.assertFalse(self.confirm(self.tid,4,pending["nonce"])[1])
+        manual.change(self.db,self.tid,aid,self.day+"T14:00")
+        self.assertEqual(self.active()[0]["price"],900)
+
+    def test_waiting_refresh_and_contacts(self):
+        from app import manual
+        client=self.desk()
+        url=self.path+"/waiting"
+        data=dict(sid=self.sid,contact="+7900",name="Анна",wanted=self.day,earliest="10:00",latest="10:30",csrf_token=self.csrf)
+        self.assertIn("Можно предложить 10:00",client.post(url,data=data).text)
+        self.assertEqual(client.post(url,data=dict(data,sid=self.sid2)).status_code,400)
+        aid=manual.add(self.db,self.tid,self.sid,self.day+"T10:00","Анна",phone="007")
+        self.assertIn("Время пока занято",client.get(url).text)
+        manual.change(self.db,self.tid,aid)
+        self.assertIn("Можно предложить 10:00",client.get(url).text)
+        ref=f"m{aid}"
+        self.assertIn("007",client.get(self.path+"/clients/"+ref).text)
+        response=client.post(self.path+"/clients/"+ref,data=dict(name="Аня",note="<script>private",csrf_token=self.csrf))
+        self.assertIn("&lt;script&gt;private",response.text)
+        self.assertIn("Аня",client.get(self.path+"/booking/new?ref="+ref).text)
+        another=manual.add(self.db,self.tid,self.sid,self.day+"T14:00","Анна",repeat=aid)
+        self.assertIn("Аня",client.get(self.path+"/day?day="+self.day).text)
+        attendance=self.path+f"/booking/{another}/attendance"
+        self.assertEqual(client.post(attendance,data=dict(outcome="attended",csrf_token=self.csrf)).status_code,409)
+        with self.db.tx(True) as c:
+            c.execute('UPDATE appointments SET start=?,"end"=? WHERE id=?',(stamp(utcnow()-timedelta(hours=3)),stamp(utcnow()-timedelta(hours=1)),another))
+        self.assertIn("Пришёл",client.post(attendance,data=dict(outcome="attended",csrf_token=self.csrf)).text)
+        self.assertIn("Посещений · 1",client.get(self.path+"/clients").text)
+
+    def test_waiting_only_closes_on_success(self):
+        from app import manual
+        client=self.desk()
+        client.post(self.path+"/waiting",data=dict(sid=self.sid,name="Саша",contact="12345678",wanted=self.day,
+            earliest="10:00",latest="10:30",csrf_token=self.csrf))
+        wid=self.db.rows("SELECT id FROM waiting")[0]["id"]
+        self.assertIn("12345678",client.get(self.path+f"/booking/new?wid={wid}").text)
+        self.assertTrue(self.book()[1])
+        with self.assertRaises(ValueError):manual.add(self.db,self.tid,self.sid,self.day+"T10:00","Саша",wid=wid)
+        self.assertFalse(self.db.rows("SELECT closed FROM waiting")[0]["closed"])
+        manual.change(self.db,self.tid,self.active()[0]["id"])
+        manual.add(self.db,self.tid,self.sid,self.day+"T10:00","Саша",wid=wid)
+        self.assertTrue(self.db.rows("SELECT closed FROM waiting")[0]["closed"])
+
+    def test_discount_multiple_dates_and_history(self):
+        client=self.desk()
+        client.post(self.path+"/offers",data=dict(sid=self.sid,amount=1000,first=self.day,last=self.day,csrf_token=self.csrf))
+        other=(utcnow().astimezone(ZoneInfo("Asia/Krasnoyarsk")).date()+timedelta(days=4)).isoformat()
+        model=Mock(return_value=Decision(kind="book_many",bookings=[{"service_id":self.sid,"start":self.start},
+                              {"service_id":self.sid,"start":other+"T10:00+07:00"}]))
+        agent=Agent(self.db,model)
+        agent.process(self.tid,5,"Две процедуры","multi-offer")
+        nonce=self.db.rows("SELECT nonce FROM pending WHERE peer=5")[0]["nonce"]
+        self.assertTrue(self.confirm(self.tid,5,nonce)[1])
+        self.assertEqual(sorted(r["price"] for r in self.active()),[1000,1800])
+        client.post(self.path+"/hours",data=dict(hours_json="{}",csrf_token=self.csrf))
+        self.assertEqual(json.loads(self.db.rows("SELECT hours FROM schedule_history")[0]["hours"]),self.hours)
+
     def test_master_public_signup_and_operator_invitation(self):
         from app import access
         with patch.dict(os.environ,{"ADMIN_PASSWORD":"operator-pass","PUBLIC_BASE_URL":"https://master.example.ru"}):

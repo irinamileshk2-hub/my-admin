@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .store import utcnow, stamp, parse_dt, local_label, valid_window, collision
+from .store import quoted, visit_price, utcnow, stamp, parse_dt, local_label, valid_window, collision
 
 DateRef=Literal["today","tomorrow","day_after_tomorrow","booking_day"]
 
@@ -34,6 +34,7 @@ class Decision(BaseModel):
     bookings:list[BookingItem]=Field(default_factory=list,max_length=5)
 
 SYSTEM="""Ты русскоязычный виртуальный администратор студии. Отвечай тепло, кратко и естественно, учитывай историю беседы. Не повторяй приветствие в продолжающемся разговоре. На дружескую болтовню отвечай доброжелательно, с лёгким юмором по ситуации, не выдавай себя за человека и ненавязчиво возвращай разговор к услугам.
+offers — акции на дату визита включительно (first_day, last_day), amount — конечная цена в рублях, не выше обычной. Указывай обе цены и даты, если дата не выбрана. При переносе сохранится исходная цена.
 JSON: {"kind":"answer","answer":"текст","service_id":null,"day":null,"start":null,"end":null,"booking_id":null,"price":null}.
 Используй только реальные услуги и цены из данных. Не придумывай факты или время.
 calendar задаёт точные даты относительно текущего дня студии, НЕ относительно даты существующей записи. Для относительных дат передавай date_ref: today, tomorrow, day_after_tomorrow; программа вычислит дату. При переносе только времени на прежний день передавай booking_day. Для абсолютной даты или явно указанного дня календаря оставь date_ref=null. Для нескольких услуг можно указать отдельный date_ref в каждом элементе. Не прибавляй сутки к дате записи, когда клиент говорит «завтра».
@@ -308,7 +309,8 @@ class Agent:
         now=utcnow().astimezone(tz)
         calendar={key:(now.date()+timedelta(days=offset)).isoformat()
                   for key,offset in (("today",0),("tomorrow",1),("day_after_tomorrow",2))}
-        ctx={"now":now.isoformat(),"calendar":calendar,"timezone":t["timezone"],
+        offers=self.db.rows("SELECT service_id,amount,first_day,last_day FROM offers WHERE tenant_id=? AND active=1 AND last_day>=? ORDER BY id",(tid,calendar["today"]))
+        ctx={"offers":offers,"now":now.isoformat(),"calendar":calendar,"timezone":t["timezone"],
              "verified_owner":owner,"studio":t["name"],"faq":t["faq"],"services":services,
              "my_bookings":own if not owner else [],"history":list(reversed(history)),"message":text}
         if owner:
@@ -327,7 +329,8 @@ class Agent:
             fields=("enabled","token","owner_id","timezone","hours","faq","name")
             if not latest or any(latest[k]!=t[k] for k in fields):raise WorkDeferred()
             catalog=[dict(r) for r in c.execute("SELECT id,name,price,minutes FROM services WHERE tenant_id=? AND active=1 ORDER BY id",(tid,))]
-            if catalog!=services:raise WorkDeferred()
+            fresh=[dict(r) for r in c.execute("SELECT service_id,amount,first_day,last_day FROM offers WHERE tenant_id=? AND active=1 AND last_day>=? ORDER BY id",(tid,calendar["today"]))]
+            if catalog!=services or offers!=fresh:raise WorkDeferred()
             c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(tid,peer))
             try: body,kb,notify=self.act(c,t,peer,d,services,own,owner,now,text)
             except (ValueError,TypeError,KeyError,OverflowError):
@@ -386,6 +389,7 @@ class Agent:
                 if not valid_window(t,start,end) or collision(c,tid,start,end):
                     return f'Время для услуги «{service["name"]}» недоступно. Ничего не записано. Выберите другое время.',None,False
                 windows.append((start,end))
+                service=quoted(c,t,service,b.start)
                 items.append({"service_id":service["id"],"start":b.start,"price":service["price"],"minutes":service["minutes"]})
             lines=[f'{next(s["name"] for s in services if s["id"]==b["service_id"])}: {local_label(t,parse_dt(b["start"]))}, {b["price"]} ₽' for b in items]
             nonce=self.db.propose(c,tid,peer,{"kind":"book_many","items":items})
@@ -401,6 +405,7 @@ class Agent:
         if kind=="slots":
             if not s or not d.day:raise ValueError()
             slots=self.db.available(tid,s["id"],d.day)
+            s=dict(s,price=visit_price(c,tid,s,d.day))
             day_label=datetime.fromisoformat(d.day).strftime("%d.%m.%Y")
             body=(f'{s["name"]} — {s["price"]} ₽, {s["minutes"]} мин.\nСвободное время на {day_label}: '+", ".join(x[11:16] for x in slots)+". Какое время вам удобно?" if slots else f'На {day_label} свободного времени для услуги «{s["name"]}» нет. Подберём другой день?')
             return body,None,False
@@ -421,6 +426,7 @@ class Agent:
                 if nearest:
                     return "Это время недоступно. Ближайшие свободные варианты: "+", ".join(x[11:16] for x in sorted(nearest))+". Какой подойдёт?",None,False
                 return "Это время недоступно. На эту дату других свободных вариантов нет. Подберём другой день?",None,False
+            if not old:s=quoted(c,t,s,d.start)
             action={"kind":kind,"service_id":s["id"],"start":d.start,"price":s["price"],"minutes":s["minutes"],"booking_id":d.booking_id}
             body=f'Подтвердите {"перенос" if old else "запись"}: {old["service_name"] if old else s["name"]}, {local_label(t,start)}, {old["price"] if old else s["price"]} ₽.'
         elif kind=="cancel":
