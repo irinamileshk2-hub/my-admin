@@ -33,10 +33,10 @@ def readiness(db,t):
     def count(table,where):
         return db.rows(f"SELECT count(*) n FROM {table} WHERE tenant_id=? AND "+where,(tid,since))[0]["n"]
     replies=count('outbox',"sent=1 AND queued>=? AND dedup LIKE 'reply:%' AND peer<>"+str(int(t["owner_id"] or 0)))
-    visits=count('appointments',"active=1 AND created>=?")
+    visits=count('appointments',"active=1 AND imported=0 AND created>=?")
     reminders=count('outbox',"sent=1 AND queued>=? AND dedup LIKE 'remind:%'")
     return note+f"""<section><details><summary>Последние 7 дней · ответов клиентам {replies} · напоминаний {reminders}</summary>
-    <p>Новых активных записей с учётом переносов и ручной записи — {visits}. Для сообщений учитываем принятые VK, без подтверждения прочтения.</p>
+    <p>Новых активных записей с учётом переносов и ручной записи, без импорта — {visits}. Для сообщений учитываем принятые VK, без подтверждения прочтения.</p>
     <p>Перед запуском напишите в группу с другого аккаунта, подтвердите запись, проверьте уведомление и отмените тестовую запись.</p>
     <a href="/studio/{tid}/dialogs">Открыть диалоги</a></details></section>"""
 

@@ -59,7 +59,7 @@ def calendar(db,t,week):
     if not 1900<=selected.year<=2200:selected=today
     monday=selected-timedelta(days=selected.weekday());sunday=monday+timedelta(days=6)
     begin=datetime.combine(monday,time.min,tz);end=begin+timedelta(days=7)
-    bookings=db.rows('SELECT a.id,a.service_name,a.price,a.peer,a.client_name,a.start,a."end",a.origin,a.outcome FROM appointments a WHERE a.tenant_id=? AND a.active=1 AND a.start<? AND a."end">? ORDER BY a.start',(tid,stamp(end),stamp(begin)))
+    bookings=db.rows('SELECT a.id,a.service_name,a.price,a.peer,a.client_name,a.start,a."end",a.contact_ref,a.origin,a.outcome FROM appointments a WHERE a.tenant_id=? AND a.active=1 AND a.start<? AND a."end">? ORDER BY a.start',(tid,stamp(end),stamp(begin)))
     blocks=db.rows('SELECT id,start,"end",closed_day FROM blocks WHERE tenant_id=? AND start<? AND "end">? ORDER BY start',(tid,stamp(end),stamp(begin)))
     days=[monday+timedelta(days=i) for i in range(7)]
     from .portable import client_ref, OUTCOMES
@@ -145,7 +145,7 @@ def services_panel(db,t,hidden):
     rows=[]
     for s in db.rows("SELECT id,name,price,minutes,active FROM services WHERE tenant_id=? ORDER BY active DESC,id",(tid,)):
         rows.append(f'''<form class="service-row {"disabled" if not s["active"] else ""}" method="post" action="/studio/{tid}/service/{s["id"]}">{hidden}<input class="service-name" name="name" aria-label="Услуга" value="{e(s["name"])}" required><input name="price" aria-label="Цена в рублях" value="{s["price"]}" type="number" min="0" required><input name="minutes" aria-label="Длительность в минутах" value="{s["minutes"]}" type="number" min="15" max="720" required><label class="checkline"><input type="checkbox" name="active" value="1" {"checked" if s["active"] else ""}>Доступна</label><button class="quiet save">Сохранить</button></form>''')
-    return f'''<section id="services"><div class="sectionhead"><h2>Услуги и цены</h2><span class="muted">{len(rows)} услуг</span></div><div class="service-row service-labels"><span>Услуга</span><span>Цена, ₽</span><span>Мин.</span><span>В продаже</span><span></span></div>{"".join(rows) or '<p class="muted">Добавьте первую услугу.</p>'}<details class="add-service"><summary>＋ Добавить услугу</summary><form method="post" action="/studio/{tid}/service">{hidden}<label>Название<input name="name" required></label><div class="splitfields"><label>Цена, ₽<input name="price" type="number" min="0" required></label><label>Длительность, мин.<input name="minutes" type="number" min="15" max="720" value="60" required></label></div><button>Добавить</button></form></details></section>'''
+    return f'''<section id="services"><div class="sectionhead"><h2>Услуги и цены</h2><a href="/studio/{tid}/import?kind=services">Загрузить прайс</a><span class="muted">{len(rows)} услуг</span></div><div class="service-row service-labels"><span>Услуга</span><span>Цена, ₽</span><span>Мин.</span><span>В продаже</span><span></span></div>{"".join(rows) or '<p class="muted">Добавьте первую услугу.</p>'}<details class="add-service"><summary>＋ Добавить услугу</summary><form method="post" action="/studio/{tid}/service">{hidden}<label>Название<input name="name" required></label><div class="splitfields"><label>Цена, ₽<input name="price" type="number" min="0" required></label><label>Длительность, мин.<input name="minutes" type="number" min="15" max="720" value="60" required></label></div><button>Добавить</button></form></details></section>'''
 
 HOURS_SCRIPT="""
 <script>

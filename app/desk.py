@@ -31,10 +31,14 @@ def install(app,db,access,check,hidden,studio,page):
         body=f"""<form class="row"><label>Имя, телефон или VK<input name="q" value="{e(q)}"></label><button>Найти</button>
         <a class="btn secondary" href="/studio/{tid}/data.xlsx">Скачать данные Excel</a></form>
         <p class="muted">Файл содержит данные всех клиентов, включая записи за всё время, независимо от поиска.</p>"""
-        body+=f'<a class="btn secondary" href="/studio/{tid}/import">Перенести записи из таблицы</a>'
+        body+=f'<a class="btn secondary" href="/studio/{tid}/import?kind=people">Загрузить клиентов</a> <a class="btn secondary" href="/studio/{tid}/import">Перенести записи из таблицы</a>'
         cards=[]
         for ref,p in directory(tid).items():
-            if q.strip().casefold() not in " ".join([ref,p["name"],p["phone"]]).casefold():continue
+            digits="".join(ch for ch in q if ch.isdigit())
+            number="".join(ch for ch in p["phone"] if ch.isdigit())
+            if q.strip().casefold() not in " ".join([ref,p["name"],p["phone"]]).casefold() and not (
+                len(digits)>=4 and all(ch in "+()- .0123456789" for ch in q) and
+                (digits in number or len(digits)==11 and digits[0] in "78" and digits[1:]==number[-10:])):continue
             count=sum(v["outcome"]=="attended" for v in p["visits"])
             future=[v for v in p["visits"] if v["active"] and v["start"]>now]
             next_date=local_label(t,parse_dt(future[-1]["start"])) if future else "нет"

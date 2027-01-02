@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS contacts (
  name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(tenant_id,ref)
 );
+CREATE TABLE IF NOT EXISTS followups (
+ draft_id INTEGER NOT NULL REFERENCES onboarding(id), note TEXT NOT NULL, due TEXT NOT NULL,
+ revision INTEGER NOT NULL, PRIMARY KEY(draft_id)
+);
+CREATE TABLE IF NOT EXISTS imports (
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+ created TEXT NOT NULL, kind TEXT NOT NULL, changes TEXT NOT NULL, undone TEXT
+);
 CREATE TABLE IF NOT EXISTS schedule_history (
  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
  saved TEXT NOT NULL, hours TEXT NOT NULL
@@ -137,12 +145,13 @@ ADDITIONS={
     "pilot_leads":{"draft_id":"BIGINT REFERENCES onboarding(id)"},
     "master_accounts":{"trial_started":"TEXT"},
     "history":{"created":"TEXT","reply_key":"TEXT"},
-    "appointments":{"created":"TEXT","outcome":"TEXT NOT NULL DEFAULT ''","origin":"INTEGER","client_name":"TEXT NOT NULL DEFAULT ''"},
+    "appointments":{"imported":"INTEGER NOT NULL DEFAULT 0","contact_ref":"TEXT","created":"TEXT","outcome":"TEXT NOT NULL DEFAULT ''","origin":"INTEGER","client_name":"TEXT NOT NULL DEFAULT ''"},
     "tenants":{"poll_gap_at":"TEXT","last_poll_at":"TEXT","morning_enabled":"INTEGER NOT NULL DEFAULT 1","morning_hour":"INTEGER NOT NULL DEFAULT 8","reminders_enabled":"INTEGER NOT NULL DEFAULT 1"},
     "inbox":{"attempts":"INTEGER NOT NULL DEFAULT 0","retry_at":"TEXT NOT NULL DEFAULT ''","last_error":"TEXT","received":"TEXT"},
     "outbox":{"vk_id":"INTEGER","attempted_at":"TEXT","last_error":"TEXT","queued":"TEXT"},
 }
 QUEUE_INDEXES=(
+    "CREATE INDEX IF NOT EXISTS history_thread ON history(tenant_id,peer,id)",
     "CREATE INDEX IF NOT EXISTS history_reply_key ON history(reply_key)",
     "CREATE INDEX IF NOT EXISTS outbox_vk_echo ON outbox(tenant_id,peer,random_id)",
     "CREATE INDEX IF NOT EXISTS outbox_vk_id ON outbox(tenant_id,peer,vk_id)",

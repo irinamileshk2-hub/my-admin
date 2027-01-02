@@ -28,8 +28,8 @@ LESSONS=[
     ("Нестандартный вопрос",
      "Клиент прислал фото сложного дизайна и просит оценить работу.",
      "Администратор передал вопрос вам.",
-     [("reply","Открыть диалог VK → ответить клиенту → возобновить AI"),("ignore","Не отвечать, бот обязательно решит всё сам")],
-     "reply","Неизвестные детали лучше уточнить лично. После ручного ответа возобновите AI в кабинете.")
+     [("reply","Открыть диалог VK и ответить клиенту от имени группы"),("ignore","Не отвечать, бот обязательно решит всё сам")],
+     "reply","Неизвестные детали лучше уточнить лично. При включённых событиях исходящих сообщений VK помощник сделает паузу на 30 минут. У неё есть ручное управление в истории диалога.")
 ]
 
 def connection_label(t):
@@ -198,6 +198,7 @@ def install_routes(app,db,admin,check,hidden,public_only):
 
     @app.get("/master")
     def dashboard(a=Depends(owner)):
+        from . import care
         info=a.account;p=ob.parse_profile(info["profile"])
         t=db.tenant(info["tenant_id"]) if info["tenant_id"] else None
         progress=min(len(LESSONS),info["training_step"])
@@ -219,7 +220,7 @@ def install_routes(app,db,admin,check,hidden,public_only):
         else:next_step="Откройте раздел «Сегодня», чтобы увидеть ближайшую запись."
         shortcuts=f'<section class="row"><a class="btn" href="/studio/{t["id"]}/day">Сегодня</a><a class="btn secondary" href="/studio/{t["id"]}#calendar">Расписание</a><a class="btn secondary" href="/studio/{t["id"]}/openings">Пост с окошками</a><a class="btn secondary" href="/master/results?days=7">Итоги недели</a><a class="btn secondary" href="/studio/{t["id"]}/clients">Клиенты</a><a class="btn secondary" href="/studio/{t["id"]}/data.xlsx">Скачать мои данные · Excel</a></section>' if t else ""
         return page("Мой кабинет",f'''<div class="master-intro"><div class="topline"><div><h1>{e(t["name"] if t else p.name)}</h1><p class="muted">Мой администратор · {e(status)}</p></div><form method="post" action="/master/logout">{hidden(a)}<button class="secondary">Выйти</button></form></div>
-          <p class="notice">{next_step}</p>{shortcuts}<section><div class="sectionhead"><h2>Ваш доступ</h2><span class="pill">Кабинет создан</span></div><label>Сохраните логин<input readonly value="{e(info["login"])}" onclick="this.select()"></label><p class="muted">В следующий раз используйте этот логин и пароль, который придумали сами.</p></section>
+          <p class="notice">{next_step}</p>{shortcuts}{care.home(db,t) if t else ""}<section><div class="sectionhead"><h2>Ваш доступ</h2><span class="pill">Кабинет создан</span></div><label>Сохраните логин<input readonly value="{e(info["login"])}" onclick="this.select()"></label><p class="muted">В следующий раз используйте этот логин и пароль, который придумали сами.</p></section>
           <section><h2>Начало работы</h2><div class="steps"><div class="step"><span class="step-index">✓</span><div><b>Анкета заполнена</b><p class="muted">{len(p.services)} услуг · {len([d for d,v in p.hours.items() if v])} рабочих дней</p></div></div>
           <div class="step"><span class="step-index">{"✓" if status=="Подключён" else "2"}</span><div style="flex:1"><b>Подключение VK</b><p>{e(group)}</p>{work}</div></div>
           <div class="step"><span class="step-index">{"✓" if progress==len(LESSONS) else "3"}</span><div style="flex:1"><b>Познакомьтесь с администратором</b><p class="muted">4 коротких примера, без реальных записей и сообщений.</p><div class="progress"><span style="width:{100*progress/len(LESSONS):.0f}%"></span></div><a class="btn secondary" href="/master/learn">{"Повторить подсказки" if progress==len(LESSONS) else "Пройти обучение"}</a></div></div>

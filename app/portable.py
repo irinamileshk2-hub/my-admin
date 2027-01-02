@@ -13,7 +13,7 @@ def status(r,now):
     return "Запланирована" if r["start"]>now else "Идёт"
 
 def client_ref(r):
-    return f'vk{r["peer"]}' if r["peer"] else f'm{r["origin"] or r["id"]}'
+    return f'vk{r["peer"]}' if r["peer"] else (r["contact_ref"] or f'm{r["origin"] or r["id"]}')
 
 def customers(c,tid):
     people={}

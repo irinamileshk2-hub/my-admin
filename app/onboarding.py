@@ -103,6 +103,56 @@ FORM_CSS="""
 SCRIPT=r"""
 <script>
 const form=document.querySelector('#questionnaire');
+const priceBox=form.querySelector('#bulk-prices');
+form.querySelector('#apply-prices').onclick=()=>{
+ const status=form.querySelector('#price-status'),plan=[],errors=[];
+ const rows=[...form.querySelectorAll('.pick[data-service]')];
+ const key=s=>s.trim().toLocaleLowerCase('ru');
+ const names=new Set();
+ const existing=new Map(rows.map(r=>[key(r.dataset.service||r.querySelector('.custom-name').value),r]));
+ priceBox.value.split(/\r?\n/).forEach((line,i)=>{
+   if(!line.trim())return;
+   const parts=line.split(/[;\t]/).map(s=>s.trim());
+   const [name,price,mins]=parts;
+   const amount=(price||'').replace(/[\s₽]/g,'');
+   const row=existing.get(key(name));
+   if(parts.length!==3||!name||name.length>160||!/^\d+$/.test(amount)||+amount>10000000||!/^\d+$/.test(mins)||+mins<15||+mins>720||names.has(key(name))){
+     errors.push(i+1);return;
+   }
+   names.add(key(name));plan.push({name,amount,mins,row});
+ });
+ if(errors.length||!plan.length){status.textContent=errors.length?'Проверьте строки '+errors.join(', ')+'. Ничего не изменилось.':'Вставьте прайс.';return}
+ const selected=r=>r.querySelector('input[type=checkbox]').checked;
+ if(rows.filter(selected).length+plan.filter(p=>!p.row||!selected(p.row)).length>100){status.textContent='Выберите до 100 услуг.';return}
+ if(plan.some(p=>p.row&&selected(p.row))&&!confirm('Обновить цены и длительность уже выбранных услуг из списка?'))return;
+ for(let {name,amount,mins,row} of plan){
+   if(!row){
+     row=document.querySelector('#custom-template').content.firstElementChild.cloneNode(true);
+     row.querySelector('.custom-name').value=name;document.querySelector('#custom').append(row);wire(row);
+   }
+   row.querySelector('input[type=checkbox]').checked=true;
+   row.querySelector('.price').value=amount;row.querySelector('.minutes').value=mins;sync(row);
+ }
+ priceBox.value='';status.textContent='Заполнено услуг — '+plan.length+'. Проверьте цены и время ниже.';
+};
+priceBox.addEventListener('input',()=>priceBox.setCustomValidity(''));
+const shifts=[...form.querySelectorAll('.daypick')];
+let previousWeek;
+const undoWeek=form.querySelector('#undo-week');
+form.querySelector('#copy-shift').onclick=()=>{
+ const chosen=shifts.filter(r=>r.querySelector('input').checked);
+ if(chosen.length<2){alert('Отметьте хотя бы два рабочих дня.');return}
+ const first=chosen[0],a=first.querySelector('.start').value,b=first.querySelector('.end').value;
+ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(a)||!/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/.test(b)||a>=b){alert('Проверьте часы первого рабочего дня.');return}
+ previousWeek=chosen.map(r=>[r,r.querySelector('.start').value,r.querySelector('.end').value]);
+ chosen.forEach(r=>{r.querySelector('.start').value=a;r.querySelector('.end').value=b});
+ undoWeek.hidden=false;
+};
+undoWeek.onclick=()=>{
+ previousWeek.forEach(([r,a,b])=>{r.querySelector('.start').value=a;r.querySelector('.end').value=b});
+ undoWeek.hidden=true;
+};
+
 if(form.dataset.wizard==='1'){
   const steps=[...form.querySelectorAll('section')],bar=document.querySelector('.wizardbar');
   let current=0;const next=document.querySelector('#wizard-next'),back=document.querySelector('#wizard-back'),footer=form.querySelector('.formfoot');
@@ -116,6 +166,7 @@ if(form.dataset.wizard==='1'){
     for(const f of steps[i].querySelectorAll('input,select,textarea')){if(!f.checkValidity()){show(i);f.reportValidity();return false;}}
     const picks=steps[i].querySelectorAll('.pick[data-service]');
     if(picks.length){
+      if(priceBox.value.trim()){alert('Нажмите «Заполнить услуги» или очистите вставленный прайс.');return false}
       const selected=[...picks].filter(r=>r.querySelector('input[type=checkbox]').checked);
       if(!selected.length){alert('Выберите хотя бы одну услугу.');return false;}
       const names=selected.map(r=>(r.dataset.service||r.querySelector('.custom-name').value).trim().toLocaleLowerCase('ru'));
@@ -153,6 +204,7 @@ document.querySelector('#add-custom').addEventListener('click',()=>{
 });
 form.addEventListener('submit',event=>{
   if(event.defaultPrevented)return;
+  if(priceBox.value.trim()){event.preventDefault();alert('Нажмите «Заполнить услуги» или очистите вставленный прайс.');return;}
   const services=[...document.querySelectorAll('.pick[data-service]')].filter(r=>r.querySelector('input[type=checkbox]').checked).map(r=>({
     name:r.dataset.service||r.querySelector('.custom-name').value.trim(),
     price:Number(r.querySelector('.price').value),minutes:Number(r.querySelector('.minutes').value)
@@ -217,8 +269,8 @@ def questionnaire(profile=None,kind="pilot",hidden="",draft_id=None,offline=Fals
     body=f'''<style>{FORM_CSS}</style><div class="onboard"><h1>{label}</h1><p class="muted">Заполните привычные настройки работы. Подключение VK выполняется отдельно. {"Тестовые цены и часы можно изменить." if kind=="test" else ""}</p>
     <form id="questionnaire" method="post" action="{action}" data-offline="{int(offline)}" data-wizard="{int(bool(public_action))}">{hidden}<input type="hidden" name="kind" value="{e(kind)}"><input type="hidden" name="profile_json">
     {f'<p class="notice">{e(error)}</p>' if error else ""}<div class="wizardbar"><div class="progress-label"></div><div class="progress"><span></span></div></div><section><h2>1. Как вас называют клиенты?</h2><label>Имя мастера или название студии<input name="studio_name" required maxlength="160" value="{e(p.get("name",""))}" placeholder="Например, Маникюр у Анны"></label></section>
-    <section><h2>2. Какие услуги вы оказываете?</h2><p class="muted">Отметьте свои услуги, впишите цены и поправьте длительность. Время в минутах.</p><div class="pick"><small>Услуга</small><small>Цена, ₽</small><small>Минуты</small></div>{cats}<h3>Свои услуги</h3><div id="custom">{custom_rows}</div><template id="custom-template">{row("",60,True,True)}</template><button type="button" class="secondary" id="add-custom" style="margin-top:12px">+ Добавить свою услугу</button></section>
-    <section><h2>3. Когда вы принимаете клиентов?</h2><label>Часовой пояс<select name="timezone">{zones}</select></label><p class="muted">Отметьте рабочие дни. Время в формате 10:00. Перерывы и исключения можно настроить в календаре позже.</p>{days}</section>
+    <section><h2>2. Какие услуги вы оказываете?</h2><p class="muted">Отметьте свои услуги, впишите цены и поправьте длительность. Время в минутах.</p><details><summary>Вставить сразу весь прайс из таблицы</summary><label>Название, цена и минуты — три столбца без заголовков. Или разделите их точкой с запятой.<textarea id="bulk-prices" maxlength="40000" placeholder="Маникюр;1800;90"></textarea></label><button type="button" class="secondary" id="apply-prices">Заполнить услуги</button><p role="status" id="price-status"></p></details><div class="pick"><small>Услуга</small><small>Цена, ₽</small><small>Минуты</small></div>{cats}<h3>Свои услуги</h3><div id="custom">{custom_rows}</div><template id="custom-template">{row("",60,True,True)}</template><button type="button" class="secondary" id="add-custom" style="margin-top:12px">+ Добавить свою услугу</button></section>
+    <section><h2>3. Когда вы принимаете клиентов?</h2><label>Часовой пояс<select name="timezone">{zones}</select></label><p class="muted">Отметьте рабочие дни. Время в формате 10:00. Перерывы и исключения можно настроить в календаре позже.</p>{days}<p>Можно выставить начало и конец смены только в первый отмеченный день. Перерывы у каждого дня сохранятся в пределах смены.</p><button id="copy-shift" type="button" class="secondary">Применить часы первого дня ко всем отмеченным</button> <button type="button" class="quiet" id="undo-week" hidden>Вернуть часы</button></section>
     <section><h2>4. Где вы работаете?</h2><label>Адрес (необязательно)<input name="address" maxlength="500" value="{e(p.get("address",""))}" placeholder="Город, улица, дом"></label></section>
     <section><h2>5. Что ещё нужно знать администратору?</h2><label>Условия записи, предоплата, способы оплаты, как добраться, другие вопросы (необязательно)<textarea name="notes" maxlength="10000" placeholder="Пишите своими словами">{e(p.get("notes",""))}</textarea></label></section>
     {extra_fields}<div class="wizard-nav"><div class="row"><button type="button" class="secondary" id="wizard-back">Назад</button><button type="button" id="wizard-next">Далее</button></div></div><div class="formfoot"><button>{button}</button><span id="saved" role="status"></span></div></form></div>{SCRIPT}'''

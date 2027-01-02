@@ -1032,6 +1032,155 @@ class Core(unittest.TestCase):
             self.assertTrue(self.db.available(self.tid,self.sid,self.day))
             self.assertEqual(len(self.active()),1)
             self.assertIn("Перенос записей",client.get(base+"/import").text)
+    def test_movein_combined_datetime_and_conflicting_services(self):
+        from app.transfer import mapped,batch
+        from datetime import date
+        lines=[["Начало","Услуга","Имя"],[self.day+"T12:00:00","Маникюр","Лена"]]
+        text=mapped(lines,"visits",[0,0,2,1,-1],True)
+        rows,_=batch(self.db,self.tid,text)
+        self.assertEqual(rows[0][0].date(),date.fromisoformat(self.day))
+        self.assertEqual(rows[0][0].hour,12)
+        with self.assertRaises(ValueError):mapped(lines,"visits",[0,0,1,1,-1],True)
+        with self.assertRaises(ValueError):batch(self.db,self.tid,"Маникюр;2;30",kind="services")
+        self.assertEqual(self.db.services(self.tid)[0]["price"],1800)
+
+    def test_movein_xlsx_column_mapping_and_real_preview(self):
+        from app.transfer import read_file
+        from io import BytesIO
+        from openpyxl import load_workbook
+        import html
+        client=self.desk()
+        base=self.path+"/import"
+        f=client.get(base+"/template?kind=people")
+        wb=load_workbook(BytesIO(f.content))
+        self.assertEqual(wb.active["B1"].value,"Телефон")
+        ws=wb.create_sheet("База")
+        ws.append(["Номер телефона","Имя","Лишнее"])
+        ws.append(["8 (923) 123-45-67","Анна","<tag>"])
+        buf=BytesIO();wb.save(buf)
+        common={"csrf_token":self.csrf,"kind":"people"}
+        def send(**params):return client.post(base,data=dict(common,**params)).text
+        r=client.post(base+"/upload",data=dict(common,sheet="База"),files={"file":("a.xlsx",buf.getvalue())})
+        self.assertIn("Сопоставьте столбцы",r.text)
+        self.assertNotIn("<tag>",r.text)
+        source=html.unescape(re.search('name="source" value="([^"]+)"',r.text)[1])
+        preview=send(source=source,cols=["1","0","-1"],header="1")
+        self.assertIn("Подтвердить перенос",preview)
+        self.assertFalse(self.db.rows("SELECT * FROM contacts"))
+        token=re.search('name="expected" value="([^"]+)"',preview)[1]
+        text=html.unescape(re.search('<textarea hidden name="text" id="approved-rows">(.*?)</textarea>',preview,re.S)[1])
+        self.assertIn("Добавлено — 1",send(text=text,expected=token))
+        self.assertIn("Ничего не добавлено",send(text=text,expected=token))
+        self.assertIn("Анна",client.get(self.path+"/clients",params={"q":"+79231234567"}).text)
+        self.assertNotIn("Анна",client.get(f"/studio/{self.second}/clients").text)
+        self.assertEqual(client.post(base+"/upload",data=dict(common,csrf_token="bad"),files={"file":("a.csv",b"1")}).status_code,403)
+        self.assertEqual(read_file("a.csv","Имя;Телефон\nТаня;123".encode("cp1251"))[1][0],"Таня")
+        ws["C3"]="=1+1";buf=BytesIO();wb.save(buf)
+        with self.assertRaises(ValueError):read_file("a.xlsx",buf.getvalue(),"База")
+
+    def test_movein_linking_and_safe_undo(self):
+        from app import transfer,manual,portable
+        from datetime import date
+        def apply(k,text):
+            _,token=transfer.batch(self.db,self.tid,text,kind=k)
+            transfer.batch(self.db,self.tid,text,token,k)
+            return self.db.rows("SELECT max(id) i FROM imports")[0]["i"]
+        service=apply("services","Укладка;1 250 ₽;60\nМаникюр;1800;90")
+        contact=apply("people","Аня;89231234567;Комната 3\nАня;+79231234567;")
+        with self.assertRaises(ValueError):apply("people","Саша;89231234567")
+        d=date.fromisoformat(self.day).strftime("%d.%m.%Y")
+        visits=apply("visits",f"{d};10:00;Аня;Укладка;+7 923 123 45 67\n{d};12:00;Аня;Маникюр;89231234567")
+        people=lambda: self.db.rows("SELECT * FROM contacts")
+        self.assertEqual(len(people()),1)
+        self.assertEqual({portable.client_ref(r) for r in self.active()},{people()[0]["ref"]})
+        with self.assertRaises(ValueError):transfer.undo(self.db,self.second,visits)
+        with self.assertRaises(ValueError):transfer.undo(self.db,self.tid,contact)
+        transfer.undo(self.db,self.tid,visits)
+        self.assertFalse(self.active())
+        self.assertEqual(len(people()),1)
+        transfer.undo(self.db,self.tid,contact)
+        transfer.undo(self.db,self.tid,service)
+        self.assertFalse(people())
+        self.assertEqual(len(self.db.services(self.tid)),1)
+        self.assertFalse(self.db.rows("SELECT * FROM outbox"))
+        visits=apply("visits",f"{d};10:00;Аня;Маникюр;89231234567\n{d};12:00;Аня;Маникюр;89231234567")
+        from app import pilot
+        self.assertEqual(pilot.stats(self.db,self.tid)["appointments"],0)
+        prev=min(self.active(),key=lambda r:r["id"])
+        manual.change(self.db,self.tid,prev["id"],self.day+"T15:00")
+        with self.assertRaises(ValueError):transfer.undo(self.db,self.tid,visits)
+        self.assertEqual(len(self.active()),2)
+        self.assertEqual(len({portable.client_ref(r) for r in self.active()}),1)
+
+    def test_movein_review_prices_private(self):
+        client=self.desk()
+        url=f"/master-admin/review/{self.tid}?peer=1&day={self.day}"
+        with self.db.tx(True) as c:
+            self.db.record(c,self.second,1,"user","НЕ ПОКАЗЫВАТЬ")
+            self.db.record(c,self.tid,1,"user","<script>цена</script>")
+            self.db.record(c,self.tid,1,"assistant","1200 рублей","reply:1:sample")
+            self.db.enqueue(c,self.tid,1,"1200 рублей",dedup="reply:1:sample")
+            c.execute("UPDATE outbox SET sent=1 WHERE dedup=?",("reply:1:sample",))
+            c.execute("INSERT INTO offers(tenant_id,service_id,amount,first_day,last_day) VALUES(?,?,?,?,?)",(self.tid,self.sid,1200,self.day,self.day))
+        from app import manual
+        manual.add(self.db,self.tid,self.sid,self.day+"T10:00","Анна",peer=1)
+        view=client.get(url)
+        self.assertIn("1200 ₽",view.text)
+        self.assertIn("VK принял",view.text)
+        self.assertNotIn("<script>цена",view.text)
+        self.assertNotIn("НЕ ПОКАЗЫВАТЬ",view.text)
+        self.assertEqual(TestClient(create_app(self.db,False,public_only=True)).get(url).status_code,404)
+        self.assertEqual(TestClient(create_app(self.db,False)).get(url).status_code,401)
+    def test_movein_first_booking_from_contact_and_protected_changes(self):
+        from app import transfer
+        client=self.desk()
+        txt="Лена;89234567890"
+        _,key=transfer.batch(self.db,self.tid,txt,kind="people")
+        transfer.batch(self.db,self.tid,txt,key,"people")
+        ref=self.db.rows("SELECT ref FROM contacts")[0]["ref"]
+        url=self.path+"/booking/new"
+        self.assertIn(ref,client.get(url+"?ref="+ref).text)
+        r=client.post(url,data=dict(client_name="Лена",contact_ref=ref,start=self.day+"T12:00",service_id=self.sid,csrf_token=self.csrf))
+        self.assertIn("Карточка клиента",r.text)
+        self.assertEqual(self.active()[0]["contact_ref"],ref)
+        with self.assertRaises(ValueError):transfer.undo(self.db,self.tid,self.db.rows("SELECT id FROM imports")[0]["id"])
+        with self.assertRaises(ValueError) as err:transfer.batch(self.db,self.tid,"bad\nbad")
+        self.assertIn("Строка 2",str(err.exception))
+        self.assertIn("Строка 1",str(err.exception))
+
+    def test_movein_schedule_restore(self):
+        client=self.desk()
+        url=self.path+"/hours"
+        old=self.db.tenant(self.tid)["hours"]
+        client.post(url,data={"csrf_token":self.csrf,"hours_json":"{}"})
+        version=self.db.rows("SELECT id FROM schedule_history")[0]["id"]
+        self.assertIn("Вернуть график",client.get(self.path).text)
+        data=dict(version=version,csrf_token=self.csrf)
+        self.assertEqual(client.post(f"/studio/{self.second}/hours/restore",data=data).status_code,409)
+        self.assertEqual(client.post(url+"/restore",data=data).status_code,200)
+        self.assertEqual(self.db.tenant(self.tid)["hours"],old)
+        self.assertEqual(client.post(url+"/restore",data=data).status_code,409)
+
+    def test_movein_care_private_and_due(self):
+        from app import onboarding
+        public,a,_=self.master_client()
+        operator=self.desk()
+        url="/master-admin/care"
+        self.assertEqual(public.get(url).status_code,404)
+        self.assertIn("Мастер Анна",operator.get(url+"?scope=new").text)
+        data=dict(note="Секретный комментарий",due="2020-01-01",csrf_token=self.csrf,revision=0)
+        edit=url+"/"+str(a["draft_id"])
+        self.assertEqual(operator.post(edit,data=data).status_code,200)
+        self.assertEqual(operator.post(edit,data=data).status_code,409)
+        self.assertIn(data["note"],operator.get(url+"?scope=due").text)
+        tid=onboarding.connect(self.db,a["draft_id"],333,999,"key")
+        view=public.get("/master")
+        self.assertIn("Переезд и копия данных",view.text)
+        self.assertNotIn(data["note"],view.text)
+        self.assertIn(data["note"],operator.get(url+"?q=333").text)
+        self.assertEqual(public.get(f"/studio/{tid}/import?kind=services").status_code,200)
+        self.assertEqual(public.get(self.path+"/import").status_code,404)
+        self.assertEqual(public.get(self.path+"/import/template").status_code,404)
     def test_transfer_conflicts_and_price(self):
         from app.transfer import batch
         from datetime import date

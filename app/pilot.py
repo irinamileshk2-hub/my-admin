@@ -79,7 +79,7 @@ def stats(db,tid,days=30,now=None):
     delivered=db.rows("""SELECT count(*) n FROM outbox WHERE tenant_id=? AND sent=1
                       AND queued>=? AND dedup LIKE ? AND peer<>(SELECT owner_id FROM tenants WHERE id=?)""",(tid,since,f"reply:{tid}:%",tid))[0]["n"]
     appts=db.rows("""SELECT count(*) n,coalesce(sum(price),0) amount FROM appointments
-                    WHERE tenant_id=? AND created>=? AND active=1""",(tid,since))[0]
+                    WHERE tenant_id=? AND created>=? AND imported=0 AND active=1""",(tid,since))[0]
     visits=db.rows("""SELECT count(CASE WHEN outcome='attended' THEN 1 END) attended,
                       count(CASE WHEN outcome='missed' THEN 1 END) missed FROM appointments
                       WHERE tenant_id=? AND active=1 AND start>=? AND start<=?""",(tid,since,stamp(now or utcnow())))[0]
@@ -212,6 +212,6 @@ def install_routes(app,db,admin,owner,check,hidden,public_only):
         tid=a.account["tenant_id"]
         if not tid:return RedirectResponse("/master",303)
         v=stats(db,tid,days)
-        items=[("Сообщений клиентов",v["messages"]),("Разных клиентов",v["peers"]),("Ответов клиентам доставлено",v["delivered"]),("Действующих записей, созданных за период",v["appointments"]),("Стоимость этих записей",f'{v["amount"]:,}'.replace(","," ")+" ₽"),("Отмечено посещений",v["attended"]),("Отмечено неявок",v["missed"]),("Сейчас требуют внимания",v["attention"])]
+        items=[("Сообщений клиентов",v["messages"]),("Разных клиентов",v["peers"]),("Ответов клиентам принято VK",v["delivered"]),("Действующих записей, созданных за период",v["appointments"]),("Стоимость этих записей",f'{v["amount"]:,}'.replace(","," ")+" ₽"),("Отмечено посещений",v["attended"]),("Отмечено неявок",v["missed"]),("Сейчас требуют внимания",v["attention"])]
         cards="".join(f'<section><p class="muted">{e(label)}</p><h2 style="font-size:28px">{e(value)}</h2></section>' for label,value in items)
-        return page("Результаты",f'''<div class="master-intro"><p><a href="/master">← Мой кабинет</a></p><h1>Как работает администратор</h1><div class="row"><a class="btn secondary" href="?days=7">7 дней</a><a class="btn secondary" href="?days=30">30 дней</a><b>Выбрано: {days} дней</b></div><div class="colflow" style="margin-top:14px">{cards}</div><p class="muted">Стоимость записей — не полученная выручка, включает ручные записи и неотменённые визиты. Старые сообщения без отметки времени не учитываются. Для демогруппы возможны тестовые данные.</p><a href="/master/feedback">Рассказать о результате</a></div>''',master=True)
+        return page("Результаты",f'''<div class="master-intro"><p><a href="/master">← Мой кабинет</a></p><h1>Как работает администратор</h1><div class="row"><a class="btn secondary" href="?days=7">7 дней</a><a class="btn secondary" href="?days=30">30 дней</a><b>Выбрано: {days} дней</b></div><div class="colflow" style="margin-top:14px">{cards}</div><p class="muted">Стоимость записей — не полученная выручка, включает ручные записи и неотменённые визиты. Импортированные записи не входят в сумму и число новых записей. Старые сообщения без отметки времени не учитываются. Для демогруппы возможны тестовые данные.</p><a href="/master/feedback">Рассказать о результате</a></div>''',master=True)

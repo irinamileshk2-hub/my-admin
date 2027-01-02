@@ -18,7 +18,7 @@ def studio(c,tid):
     if not t:raise ValueError("Студия не найдена")
     return t
 
-def add(db,tid,service_id,start,client_name,peer=0,notify=False,phone="",repeat=0,wid=0,*,connection=None):
+def add(db,tid,service_id,start,client_name,peer=0,notify=False,phone="",repeat=0,wid=0,*,connection=None,contact_ref=None):
     name=client_name.strip()
     if not name and not peer:raise ValueError("Укажите имя клиента или его VK ID")
     if len(name)>160 or not 0<=peer<2000000000:raise ValueError("Проверьте данные клиента")
@@ -30,6 +30,9 @@ def add(db,tid,service_id,start,client_name,peer=0,notify=False,phone="",repeat=
             prior=c.execute("SELECT * FROM appointments WHERE tenant_id=? AND id=?",(tid,repeat)).fetchone()
             if not prior or prior["peer"]!=peer:raise ValueError("Проверьте выбранного клиента")
             origin=prior["origin"] or prior["id"]
+            contact_ref=prior["contact_ref"]
+        if contact_ref and (peer or contact_ref.startswith("vk") or not c.execute("SELECT 1 FROM contacts WHERE tenant_id=? AND ref=?",(tid,contact_ref)).fetchone()):
+            raise ValueError("Проверьте карточку клиента. Для записи через VK выберите профиль VK.")
         s=c.execute("SELECT * FROM services WHERE tenant_id=? AND id=? AND active=1",(tid,service_id)).fetchone()
         if not s:raise ValueError("Услуга не найдена")
         begin=local_time(start,t);end=begin+timedelta(minutes=s["minutes"])
@@ -44,8 +47,9 @@ def add(db,tid,service_id,start,client_name,peer=0,notify=False,phone="",repeat=
         aid=c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created,client_name)
             VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",(tid,peer,s["id"],s["name"],s["price"],stamp(begin),stamp(end),stamp(utcnow()),name)).fetchone()["id"]
         if origin:c.execute("UPDATE appointments SET origin=? WHERE id=?",(origin,aid))
+        if contact_ref:c.execute("UPDATE appointments SET contact_ref=? WHERE id=?",(contact_ref,aid))
         if phone.strip():
-            ref=f"vk{peer}" if peer else f"m{origin or aid}"
+            ref=f"vk{peer}" if peer else (contact_ref or f"m{origin or aid}")
             c.execute("""INSERT INTO contacts(tenant_id,ref,phone) VALUES(?,?,?)
                          ON CONFLICT(tenant_id,ref) DO UPDATE SET phone=excluded.phone""",(tid,ref,phone.strip()))
         if peer:c.execute("DELETE FROM pending WHERE tenant_id=? AND peer=?",(tid,peer))
@@ -66,7 +70,7 @@ def change(db,tid,aid,start=None,notify=False):
             new_id=c.execute("""INSERT INTO appointments(tenant_id,peer,service_id,service_name,price,start,"end",created,client_name)
                 VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",(tid,old["peer"],old["service_id"],old["service_name"],old["price"],
                     stamp(begin),stamp(end),stamp(utcnow()),old["client_name"])).fetchone()["id"]
-            c.execute("UPDATE appointments SET origin=? WHERE id=?",(old["origin"] or aid,new_id))
+            c.execute("UPDATE appointments SET origin=?,contact_ref=?,imported=? WHERE id=?",(old["origin"] or aid,old["contact_ref"],old["imported"],new_id))
             body=f'Мастер перенёс вашу запись: {old["service_name"]}, {local_label(t,begin)}, {old["price"]} ₽.'
         else:
             new_id=None
